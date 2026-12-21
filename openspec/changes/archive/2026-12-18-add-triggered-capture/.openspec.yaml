@@ -1,0 +1,3 @@
+schema: spec-driven
+created: 2026-12-18
+goal: Add host-side triggered capture (scope mode) for analog and DIO conditions on the active board, with GUI and CLI/console control and explicit incomplete-capture handling
