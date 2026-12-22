@@ -10,7 +10,10 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import protocol as p
-from .client import DaqError
+
+
+class SpectrumError(RuntimeError):
+    """Raised when the board cannot be reached, rejects a command or stream setup fails."""
 
 
 @dataclass(frozen=True)
@@ -167,9 +170,9 @@ class SpectrumClient:
             self._control.sendto(p.encode_command(command), (self.board, self.control_port))
             data, _ = self._control.recvfrom(4096)
         except socket.timeout as exc:
-            raise DaqError(f"no reply from {self.board}:{self.control_port}") from exc
+            raise SpectrumError(f"no reply from {self.board}:{self.control_port}") from exc
         except OSError as exc:
-            raise DaqError(f"no reply from {self.board}:{self.control_port} ({exc})") from exc
+            raise SpectrumError(f"no reply from {self.board}:{self.control_port} ({exc})") from exc
         return data.decode("ascii", errors="replace").strip()
 
     def hello(self) -> p.DeviceInfo:
@@ -180,7 +183,7 @@ class SpectrumClient:
     def command(self, command: str) -> str:
         reply = self._request(command)
         if reply.startswith("ERR"):
-            raise DaqError(reply)
+            raise SpectrumError(reply)
         return reply
 
     def set_format(self, fmt: str) -> str:
@@ -204,7 +207,7 @@ class SpectrumClient:
     def stop(self) -> str:
         reply = self._request("STOP")
         if reply.startswith("ERR"):
-            raise DaqError(reply)
+            raise SpectrumError(reply)
         return reply
 
     def configure(
@@ -231,7 +234,7 @@ class SpectrumClient:
             replies.append(self.set_fps(int(fps)))
         try:
             self.hello()
-        except DaqError:
+        except SpectrumError:
             pass
         return replies
 
@@ -246,7 +249,7 @@ class SpectrumClient:
             sock.bind(("", self.data_port))
         except OSError as exc:
             sock.close()
-            raise DaqError(
+            raise SpectrumError(
                 f"cannot bind UDP {self.data_port}: another capture may be running ({exc})"
             ) from exc
         sock.settimeout(0.5)
@@ -259,7 +262,7 @@ class SpectrumClient:
     def start(self) -> str:
         reply = self._request(f"START {self.data_port}")
         if not reply.startswith("OK START"):
-            raise DaqError(reply)
+            raise SpectrumError(reply)
         with self._lock:
             self._expected_seq = None
             self._reassembler.reset()
@@ -358,10 +361,11 @@ class SpectrumClient:
 
     def close(self) -> None:
         self._closing.set()
-        try:
-            self.stop()
-        except DaqError:
-            pass
+        if self._data is not None:
+            try:
+                self.stop()
+            except SpectrumError:
+                pass
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None

@@ -18,7 +18,6 @@ package = ["pyinstaller>=6"]
 
 [project.scripts]
 daq = "stm32daq.cli:main"
-daq-viewer = "stm32daq.gui.viewer:main"
 
 [tool.setuptools.packages.find]
 include = ["stm32daq*"]

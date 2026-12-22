@@ -21,7 +21,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="STM32-DAQ",
+    name="STM32-Spectrum",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -37,5 +37,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="STM32-DAQ",
+    name="STM32-Spectrum",
 )

@@ -158,8 +158,8 @@ python tools\spectrum_check.py --data-port 5002 --seconds 5
 python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002
 ```
 
-`udp_receiver.py` validates v7 framing/CRC/rates and can write CSV; it expects
-raw format (send `FORMAT RAW` if the board was left in spectrum mode).
+`udp_receiver.py` validates raw v7 framing/CRC/rates for CH0/CH1 and can write
+CSV; if the board reports proto=8 it sends `STOP` + `FORMAT RAW` first.
 `spectrum_check.py` requires a raw spectrum board (`proto=7`, `FORMAT RAW`),
 configures a PA4 5 kHz common tone unless `--no-setup`, validates the v7 stream
 and estimates CH0/CH1 fractional sample lag by normalized cross-correlation. It
@@ -168,4 +168,7 @@ exits non-zero on invalid packets, sequence loss, low correlation or
 
 `stm32daq.gui.spectrum_app` (or `daq spectrum`) uses the standard-library
 `stm32daq.spectrum_client.SpectrumClient` to configure `FORMAT SPECTRUM`,
-reassemble v8 chunks and display the dual-channel spectrum.
+reassemble v8 chunks and display the dual-channel spectrum. Control-only CLI
+commands are `daq info`, `daq status`, `daq config [--format --rate --fft
+--window --avg --fps]`, `daq rate --hz` and `daq sig ...`; `daq spectrum` is
+the only command that imports Qt.

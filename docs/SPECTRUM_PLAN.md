@@ -83,8 +83,9 @@ renders results:
 - **M2 — Dual-channel simultaneous capture:** done; 100 kSPS/ch, protocol v7,
   TIM2 TRGO, circular DMA, common-tone skew +0.0002 µs, 0 drops/invalid.
 - **M2 restructure:** done; spectrum-only firmware boots directly into the
-  spectrum path; inherited DAQ code/tools/docs/specs removed; host framework
-  retained.
+  spectrum path; inherited firmware DAQ code/tools/docs/specs removed.
+- **M4 host cleanup:** done; host reduced to spectrum-only protocol v7/v8
+  client/math, PySide6 spectrum GUI, spectrum CLI and spectrum packaging/tests.
 - **M3 — Higher rates:** done; 100/200/500 kSPS and 1 MSPS raw streaming
   bench-verified (0 drops, skew ~0 µs), 216 MHz clock, 31.25 kHz PA4 tone.
 - **M4 — On-board spectrum engine + desktop GUI:** implemented; on-board

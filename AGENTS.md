@@ -141,17 +141,19 @@ Default is `192.168.1.60` (`0xC0A8013C`).
 - `tools/spectrum_check.py`: validates rate/CRC and estimates CH0/CH1 lag using
   a common PA4 tone (`--no-setup` for external tone; default `--board 192.168.1.60`);
   raw format expected.
-- Host `protocol.py` accepts v1-v8; `spectrum_client.py` reassembles v8 chunks
-  and exposes `SpectrumFrame`; `spectrum_math.py` decodes dBFS and estimates
-  peak/THD without Qt. Keep core standard-library-only; Qt stays behind
-  `stm32daq.gui`/`[gui]`. The spectrum GUI uses its own `daq spectrum` command
-  and holds the UDP data-port PID lock while open.
+- Host `protocol.py` handles only v7 raw and v8 spectrum packets plus `HELLO`;
+  `spectrum_client.py` reassembles v8 chunks and exposes `SpectrumFrame`;
+  `spectrum_math.py` decodes dBFS and estimates peak/THD without Qt;
+  `cli.py` provides spectrum-only `daq spectrum/info/status/rate/sig/config`.
+  Keep core standard-library-only; Qt stays behind `stm32daq.gui`/`[gui]`.
+  The spectrum GUI uses `daq spectrum` and holds the UDP data-port PID lock.
 - For the common-tone skew proof, wire **PA4 (DAC1_OUT1) to both A0 (PA3) and
   A1 (PC0)**; expect skew near 0 µs (limit ±1 µs) and correlation near 1.
-- Host core (`protocol`, `client`, `session`, `recorder`, etc.) is standard
-  library only; Qt lives behind `stm32daq.gui`/`[gui]`. Add commands in
-  `interp.py` so console and CLI stay consistent. Only one process may own the
-  UDP data ports (PID lock).
+- Host core (`protocol`, `spectrum_client`, `spectrum_math`, `pidlock`, `cli`)
+  is standard library only; Qt lives behind `stm32daq.gui`/`[gui]`. Only one
+  process may own the UDP data port (PID lock).
+- `host/packaging` builds `STM32-Spectrum.exe` (spectrum GUI) and `daq.exe`
+  (CLI); the release artifact is `STM32-Spectrum-<version>-win64.zip`.
 - Host defaults to board `192.168.1.60`; use `--board 192.168.1.50` explicitly
   for an STM32-DAQ board on the same LAN.
 
@@ -185,9 +187,12 @@ Drivers/, Middlewares/    local only (fetch-deps), git-ignored
 DAQBoard.ioc              CubeMX hardware source (clock, pins, DAC/TIM6, LwIP)
 scripts/                  build/flash/monitor/debug/probe/cubemx/package
 tools/                    udp_receiver.py, spectrum_check.py (raw v7)
-host/                     Python host core/CLI/GUI framework + tests
+host/                     Python host core/CLI/GUI + tests (spectrum-only)
+  stm32daq/protocol.py, spectrum_client.py, spectrum_math.py
+  stm32daq/cli.py         spectrum-only CLI
   stm32daq/gui/spectrum_window.py, spectrum_app.py  PySide6 spectrum GUI
-  stm32daq/spectrum_client.py, spectrum_math.py     v8 client/math
+  stm32daq/pidlock.py, paths.py  data-port PID lock
+  packaging/              PyInstaller specs + portable Windows release builder
 docs/                     spectrum docs (plan, roadmap, protocol, ADC, pinout, boards)
 openspec/                 spectrum specs + change archive
 CMakeLists.txt            STM32_Spectrum build definition (links libm for FFT)

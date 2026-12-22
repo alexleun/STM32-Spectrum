@@ -288,15 +288,3 @@ def test_spectrum_app_lock_refusal_is_visible(qapp, monkeypatch) -> None:
     )
     assert spectrum_app.run(board="127.0.0.1", smoke_seconds=0.01) == 1
     assert messages and "capture pid 123 is running" in messages[0]
-
-
-def test_cli_spectrum_command_parses() -> None:
-    from stm32daq.cli import build_parser
-
-    args = build_parser().parse_args(
-        ["spectrum", "--board", "127.0.0.1", "--data-port", "5002", "--no-connect"]
-    )
-    assert args.command == "spectrum"
-    assert args.board == "127.0.0.1"
-    assert args.data_port == 5002
-    assert args.no_connect is True

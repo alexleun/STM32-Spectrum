@@ -1,25 +1,16 @@
 #!/usr/bin/env python3
-"""Receive STM32-DAQ UDP sample packets and validate them.
+"""Receive and validate STM32-Spectrum raw protocol v7 UDP packets.
 
 Usage:
   python tools/udp_receiver.py --seconds 10
   python tools/udp_receiver.py --seconds 10 --csv capture.csv
-  python tools/udp_receiver.py --board 192.168.1.51 --port 5000
+  python tools/udp_receiver.py --board 192.168.1.60 --data-port 5002
 
-The tool binds local UDP 5001, sends START to the board's control port 5000,
-validates the DAQ1 packet header and CRC, reports rate/loss, optionally writes
-a CSV, then sends STOP.
-
-Protocol versions:
-  1 = 5 channels  (A0, A1, A2, VREF, TEMP)
-  2 = 8 channels  (A0..A5, VREF, TEMP)
-  3 = 11 channels (A0..A8, VREF, TEMP)
-  4/5 = 17 channels (A0..A14, VREF, TEMP), 5 adds sync_tick
-  6 = 17 analog channels + 40-word DIO trailer (1472-byte datagram)
-  7 = 2-channel spectrum raw (CH0/CH1), 256-frame paired blocks (1056 bytes)
-The channel count and labels come from the packet header; the layout must
-match the version. If the board reports proto=8 (on-board FFT spectrum mode),
-the tool switches it back to FORMAT RAW before starting the capture.
+The tool binds the local data port, sends START on the board's control port
+5000, validates 1056-byte raw v7 datagrams (2 channels, 256 frame-major
+CH0/CH1 pairs, CRC-16/CCITT-FALSE), reports rate/loss, optionally writes CSV,
+then sends STOP. If the board reports proto=8 (FORMAT SPECTRUM), the tool sends
+STOP + FORMAT RAW and re-queries HELLO before capturing.
 """
 from __future__ import annotations
 
@@ -31,21 +22,14 @@ import sys
 import time
 
 MAGIC = b"DAQ1"
-HEADER_FMT_V4 = "<4sBBHIIIHHHH"
-HEADER_FMT_V5 = "<4sBBHIIIHHHHI"
-HEADER_LEN_V4 = struct.calcsize(HEADER_FMT_V4)
-HEADER_LEN_V5 = struct.calcsize(HEADER_FMT_V5)
-
-LAYOUTS = {
-    1: ["A0", "A1", "A2", "VREF", "TEMP"],
-    2: ["A0", "A1", "A2", "A3", "A4", "A5", "VREF", "TEMP"],
-    3: ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "VREF", "TEMP"],
-    4: ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10",
-        "A11", "A12", "A13", "A14", "VREF", "TEMP"],
-}
-LAYOUTS[5] = LAYOUTS[4]
-LAYOUTS[6] = LAYOUTS[4]
-LAYOUTS[7] = ["CH0", "CH1"]
+HEADER_FMT = "<4sBBHIIIHHHHI"
+HEADER_LEN = 32
+SPEC_VERSION = 7
+SPEC_CHANNELS = 2
+SPEC_FRAMES = 256
+SPEC_RATES = (100000, 200000, 500000, 1000000)
+SPEC_PAYLOAD = SPEC_FRAMES * SPEC_CHANNELS * 2
+SPEC_DATAGRAM = HEADER_LEN + SPEC_PAYLOAD
 
 
 def _build_crc_table() -> tuple[int, ...]:
@@ -78,7 +62,7 @@ def hello_fields(identity: str) -> dict[str, str]:
 
 
 def send_command(sock, board, text: str, timeout: float = 1.0) -> str:
-    """Send one control command on the shared socket and return its reply."""
+    """Send one control command and return its reply (skipping data packets)."""
     try:
         sock.sendto((text + "\n").encode("ascii"), board)
         deadline = time.monotonic() + timeout
@@ -95,12 +79,7 @@ def send_command(sock, board, text: str, timeout: float = 1.0) -> str:
 
 
 def query_hello(sock, board, timeout: float = 1.0):
-    """Ask the board what it is. Returns (identity_line, channel_names) or None.
-
-    The board answers HELLO with an identity line, one "CH <i> <name> <unit> <uv>"
-    line per channel and CHEND. Older firmware ignores HELLO, so callers fall
-    back to the built-in LAYOUTS table.
-    """
+    """Ask the board for its HELLO reply; return (identity, channel_names) or None."""
     try:
         sock.sendto(b"HELLO\n", board)
         deadline = time.monotonic() + timeout
@@ -124,15 +103,18 @@ def query_hello(sock, board, timeout: float = 1.0):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Receive and validate STM32-DAQ UDP samples")
+    parser = argparse.ArgumentParser(
+        description="Receive and validate STM32-Spectrum raw v7 UDP samples"
+    )
     parser.add_argument("--board", default="192.168.1.60", help="board IPv4 address")
     parser.add_argument("--port", type=int, default=5000, help="UDP control port")
     parser.add_argument("--data-port", type=int, default=5001, help="local UDP data port")
     parser.add_argument("--seconds", type=float, default=5.0, help="capture duration")
     parser.add_argument("--csv", help="write frames to this CSV file")
     parser.add_argument("--timeout", type=float, default=3.0, help="no-data timeout")
-    parser.add_argument("--no-hello", action="store_true",
-                        help="skip the HELLO query and use the built-in layout")
+    parser.add_argument(
+        "--no-hello", action="store_true", help="skip HELLO and assume raw v7"
+    )
     args = parser.parse_args()
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -144,20 +126,44 @@ def main() -> int:
     print(f"control -> {board[0]}:{board[1]}  data <- local :{args.data_port}")
 
     hello = None if args.no_hello else query_hello(sock, board)
-    reported = None
-    if hello:
-        identity, reported = hello
+    hello_rate = None
+    if hello and not args.no_hello:
+        identity, names = hello
         print(f"device: {identity}")
-        if hello_fields(identity).get("proto") == "8":
+        fields = hello_fields(identity)
+        if fields.get("proto") == "8":
             print("format: board is in spectrum (v8) mode; switching to raw (v7)")
             print(f"board: {send_command(sock, board, 'STOP')}")
             print(f"board: {send_command(sock, board, 'FORMAT RAW')}")
             hello = query_hello(sock, board)
-            if hello:
-                identity, reported = hello
-                print(f"device: {identity}")
+            if hello is None:
+                print("FAIL: no HELLO reply after FORMAT RAW", file=sys.stderr)
+                sock.close()
+                return 1
+            identity, names = hello
+            print(f"device: {identity}")
+            fields = hello_fields(identity)
+        if fields.get("proto") != str(SPEC_VERSION):
+            print(
+                f"FAIL: board is not reporting protocol v7 (proto={fields.get('proto')})",
+                file=sys.stderr,
+            )
+            sock.close()
+            return 1
+        hello_rate = int(fields.get("rate", "0") or 0)
+        if (
+            fields.get("ch") != str(SPEC_CHANNELS)
+            or fields.get("frames") != str(SPEC_FRAMES)
+            or hello_rate not in SPEC_RATES
+        ):
+            print(f"FAIL: unexpected raw spectrum HELLO fields: {identity}", file=sys.stderr)
+            sock.close()
+            return 1
+        if not names or len(names) != 2:
+            names = ["CH0", "CH1"]
     else:
-        print("device: no HELLO reply, using the built-in layout")
+        print("device: no HELLO reply, assuming raw v7 (CH0/CH1)")
+        names = ["CH0", "CH1"]
 
     sock.sendto(
         b"START\n"
@@ -166,11 +172,10 @@ def main() -> int:
         board,
     )
 
-    # Wait for the control acknowledgement, but tolerate data arriving first.
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
         try:
-            data, addr = sock.recvfrom(2048)
+            data, _addr = sock.recvfrom(2048)
         except socket.timeout:
             break
         if data.startswith(MAGIC):
@@ -192,16 +197,8 @@ def main() -> int:
     last_ts = None
     prev_ts = None
     last_tick = None
-    last_dio = None
     max_gap_ms = 0
-    layout = None
-    frame_struct = None
-    vref_index = None
-    vref_min = 0xFFFF
-    vref_max = 0
-    vref_sum = 0
-    vref_count = 0
-    channel_stats: list[list[int]] = []
+    stats = [[0xFFFF, 0, 0] for _ in range(SPEC_CHANNELS)]
     version_seen = 0
     start = time.monotonic()
     last_data = start
@@ -211,76 +208,52 @@ def main() -> int:
     if args.csv:
         csv_file = open(args.csv, "w", newline="", encoding="utf-8")
         writer = csv.writer(csv_file)
+        writer.writerow(["timestamp_ms", "sequence", "frame", *names])
 
     try:
         while time.monotonic() - start < args.seconds:
             try:
-                data, _ = sock.recvfrom(2048)
+                data, _addr = sock.recvfrom(2048)
             except socket.timeout:
                 if time.monotonic() - last_data >= args.timeout:
                     print("error: no data from board", file=sys.stderr)
                     break
                 continue
 
-            if len(data) < 8 or not data.startswith(MAGIC):
+            if len(data) != SPEC_DATAGRAM:
+                if len(data) >= 8 and data.startswith(MAGIC):
+                    invalid += 1
                 continue
-
-            version = data[4]
-            header_len = data[5]
-            fmt = HEADER_FMT_V5 if header_len >= HEADER_LEN_V5 else HEADER_FMT_V4
-            fields = struct.unpack(fmt, data[: struct.calcsize(fmt)])
-            if header_len >= HEADER_LEN_V5:
-                magic, version, header_len, flags, seq, ts, rate, channels, nframes, \
-                    payload_bytes, crc, sync_tick = fields
-            else:
-                magic, version, header_len, flags, seq, ts, rate, channels, nframes, \
-                    payload_bytes, crc = fields
-                sync_tick = None
-
-            base_layout = LAYOUTS.get(version)
-            expected_header = HEADER_LEN_V5 if version >= 5 else HEADER_LEN_V4
-            if (base_layout is None or header_len != expected_header or nframes == 0
-                    or channels != len(base_layout)):
+            (
+                magic,
+                version,
+                header_len,
+                _flags,
+                seq,
+                ts,
+                rate,
+                channels,
+                nframes,
+                payload_bytes,
+                crc,
+                sync_tick,
+            ) = struct.unpack(HEADER_FMT, data[:HEADER_LEN])
+            if (
+                magic != MAGIC
+                or version != SPEC_VERSION
+                or header_len != HEADER_LEN
+                or channels != SPEC_CHANNELS
+                or nframes != SPEC_FRAMES
+                or payload_bytes != SPEC_PAYLOAD
+                or rate not in SPEC_RATES
+                or (hello_rate is not None and rate != hello_rate)
+            ):
                 invalid += 1
                 continue
-            if layout is None:
-                if reported is not None and len(reported) == channels:
-                    layout = tuple(reported)
-                else:
-                    layout = base_layout
-                version_seen = version
-                frame_struct = struct.Struct(f"<{channels}H")
-                vref_index = layout.index("VREF") if "VREF" in layout else None
-                channel_stats = [[0xFFFF, 0, 0] for _ in layout]
-                if writer:
-                    header = ["timestamp_ms", "sequence", "frame", *layout]
-                    if version == 6:
-                        header.append("DIO")
-                    writer.writerow(header)
-            elif version != version_seen or channels != len(layout):
+            payload = data[HEADER_LEN:HEADER_LEN + payload_bytes]
+            if crc16_ccitt(payload) != crc:
                 invalid += 1
                 continue
-
-            if len(data) != header_len + payload_bytes:
-                invalid += 1
-                continue
-
-            payload = data[header_len:header_len + payload_bytes]
-            analog_bytes = nframes * channels * 2
-            expected_payload = analog_bytes + (nframes * 2 if version == 6 else 0)
-            if payload_bytes != expected_payload or crc16_ccitt(payload) != crc:
-                invalid += 1
-                continue
-            if version == 7 and (nframes != 256 or rate not in (100000, 200000, 500000, 1000000)):
-                invalid += 1
-                continue
-            dio = (
-                struct.unpack_from(f"<{nframes}H", payload, analog_bytes)
-                if version == 6
-                else None
-            )
-            if dio is not None:
-                last_dio = dio[-1]
 
             if first_seq is None:
                 first_seq = seq
@@ -291,7 +264,6 @@ def main() -> int:
                 if gap:
                     lost += gap
                 expected_seq = (seq + 1) & 0xFFFFFFFF
-
             last_ts = ts
             last_tick = sync_tick
             last_data = time.monotonic()
@@ -299,32 +271,30 @@ def main() -> int:
                 gap_ms = (ts - prev_ts) & 0xFFFFFFFF
                 max_gap_ms = max(max_gap_ms, gap_ms)
             prev_ts = ts
+            version_seen = version
             packets += 1
             frames += nframes
 
-            for idx in range(nframes):
-                values = frame_struct.unpack_from(payload, idx * frame_struct.size)
-                if vref_index is not None:
-                    vref = values[vref_index]
-                    vref_min = min(vref_min, vref)
-                    vref_max = max(vref_max, vref)
-                    vref_sum += vref
-                    vref_count += 1
-                for c_idx, value in enumerate(values):
-                    stats = channel_stats[c_idx]
-                    if value < stats[0]:
-                        stats[0] = value
-                    if value > stats[1]:
-                        stats[1] = value
-                    stats[2] += value
-                if writer:
-                    row = [ts, seq, idx, *values]
-                    if dio is not None:
-                        row.append(f"{dio[idx]:04x}")
-                    writer.writerow(row)
+            values = struct.unpack(f"<{nframes * channels}H", payload)
+            c0 = values[0::2]
+            c1 = values[1::2]
+            for idx, arr in enumerate((c0, c1)):
+                st = stats[idx]
+                lo = min(arr)
+                hi = max(arr)
+                if lo < st[0]:
+                    st[0] = lo
+                if hi > st[1]:
+                    st[1] = hi
+                st[2] += sum(arr)
+            if writer:
+                for idx in range(nframes):
+                    writer.writerow([ts, seq, idx, c0[idx], c1[idx]])
     finally:
         try:
             sock.sendto(b"STOP\n", board)
+            sock.settimeout(0.5)
+            sock.recvfrom(1024)
         except OSError:
             pass
         if csv_file:
@@ -333,21 +303,19 @@ def main() -> int:
 
     elapsed = max(time.monotonic() - start, 0.001)
     if packets == 0:
-        print("FAIL: no valid DAQ packets received", file=sys.stderr)
+        print("FAIL: no valid raw v7 spectrum packets received", file=sys.stderr)
         return 1
 
-    channel_count = len(layout)
     data_span = (last_ts - first_ts) / 1000.0 if (first_ts is not None and last_ts is not None) else elapsed
     if data_span <= 0:
         data_span = elapsed
     pps = packets / data_span
     kframes = frames / data_span / 1000.0
-    ksps_aggregate = (frames * channel_count) / data_span / 1000.0
-    ksps_per_ch = ksps_aggregate / channel_count
+    ksps_per_ch = frames / data_span / 1000.0
 
     print()
-    print(f"protocol     : v{version_seen}, {channel_count} channels ({', '.join(layout)})")
-    print(f"metadata     : {'HELLO descriptors' if (hello and reported) else 'built-in layout'}")
+    print(f"protocol     : v{version_seen}, 2 channels ({names[0]}, {names[1]})")
+    print(f"metadata     : {'HELLO descriptors' if hello else 'assumed raw v7'}")
     print(f"packets      : {packets}")
     print(f"frames       : {frames}")
     print(f"invalid      : {invalid}")
@@ -355,17 +323,12 @@ def main() -> int:
     print(f"max ts gap   : {max_gap_ms} ms")
     if last_tick is not None:
         print(f"last tick    : {last_tick}")
-    if last_dio is not None:
-        print(f"last DIO     : {last_dio:04x}")
     print(f"packet rate  : {pps:.1f} pps")
     print(f"frame rate   : {kframes:.2f} kFrames/s")
-    print(f"sample rate  : {ksps_aggregate:.1f} kSPS aggregate ({ksps_per_ch:.2f} kSPS/ch)")
-    if vref_index is not None:
-        print(f"VREF raw     : min {vref_min}  avg {vref_sum / max(vref_count, 1):.1f}  max {vref_max}")
-    else:
-        for name, stats in zip(layout, channel_stats):
-            avg = stats[2] / max(frames, 1)
-            print(f"{name} raw       : min {stats[0]}  avg {avg:.1f}  max {stats[1]}")
+    print(f"sample rate  : {ksps_per_ch:.2f} kSPS/ch")
+    for name, st in zip(names, stats):
+        avg = st[2] / max(frames, 1)
+        print(f"{name} raw       : min {st[0]}  avg {avg:.1f}  max {st[1]}")
     if args.csv:
         print(f"CSV          : {args.csv}")
 

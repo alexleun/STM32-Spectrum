@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 
 from stm32daq import protocol as p
-from stm32daq.client import DaqError
 from stm32daq.spectrum_client import (
     SpectrumClient,
+    SpectrumError,
     SpectrumFrame,
     SpectrumReassembler,
 )
@@ -500,7 +500,7 @@ def test_spectrum_client_live_loopback() -> None:
         assert stats.avg == 8
         assert stats.connected
 
-        with pytest.raises(DaqError, match="BUSY"):
+        with pytest.raises(SpectrumError, match="BUSY"):
             client.set_fft(2048)
         assert client.stop() == "OK STOP"
     finally:

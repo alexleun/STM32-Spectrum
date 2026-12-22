@@ -46,12 +46,10 @@ jobs:
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
           $version = (python -c "import stm32daq; print(stm32daq.__version__)").Trim()
-          & "dist\STM32-DAQ-$version-win64\daq.exe" --version
+          & "dist\STM32-Spectrum-$version-win64\daq.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "daq --version failed" }
-          $gui = Start-Process -FilePath "dist\STM32-DAQ-$version-win64\STM32-DAQ.exe" -ArgumentList "--smoke", "2" -Wait -PassThru
+          $gui = Start-Process -FilePath "dist\STM32-Spectrum-$version-win64\STM32-Spectrum.exe" -ArgumentList "--smoke", "2", "--no-connect" -Wait -PassThru
           if ($gui.ExitCode -ne 0) { throw "GUI smoke failed: $($gui.ExitCode)" }
-          $viewer = Start-Process -FilePath "dist\STM32-DAQ-$version-win64\STM32-DAQ-Viewer.exe" -ArgumentList "--smoke", "1" -Wait -PassThru
-          if ($viewer.ExitCode -ne 0) { throw "Viewer smoke failed: $($viewer.ExitCode)" }
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -60,10 +58,10 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $version = (python -c "import stm32daq; print(stm32daq.__version__)").Trim()
-          $zip = "dist/STM32-DAQ-$version-win64.zip"
+          $zip = "dist/STM32-Spectrum-$version-win64.zip"
           $args = @(
             "release", "create", $tag, $zip,
-            "--title", "STM32-DAQ $tag",
+            "--title", "STM32-Spectrum $tag",
             "--notes-file", "RELEASE_NOTES.md"
           )
           if ($tag -match '^v0\.') {

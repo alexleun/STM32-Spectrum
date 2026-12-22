@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Capture and validate a protocol v7 dual-channel spectrum stream.
+"""Capture and validate a protocol v7 raw dual-channel spectrum stream.
 
-The board boots directly into spectrum mode (UDP port 5000) with a common test
-tone wired from PA4 (DAC1_OUT1) to both A0 (PA3 / CH0) and A1 (PC0 / CH1). By
-default the tool enables a 5 kHz sine on PA4 (up to 31.25 kHz), captures the v7
-stream, validates header/CRC/sequence/length, reports rates and per-channel
-statistics, and estimates the CH0/CH1 fractional sample lag by normalized
-cross-correlation. Exit code 0 requires no invalid packets, no sequence gaps, a
-detectable common signal, and |skew| within --limit-us.
+The board boots into raw v7 mode (UDP port 5000) with a common test tone wired
+from PA4 (DAC1_OUT1) to both A0 (PA3 / CH0) and A1 (PC0 / CH1). By default the
+tool enables a 5 kHz sine on PA4 (up to 31.25 kHz), switches a proto=8 board
+back to FORMAT RAW, captures the v7 stream, validates header/CRC/sequence/length,
+reports rates and per-channel statistics, and estimates the CH0/CH1 fractional
+sample lag by normalized cross-correlation. Exit code 0 requires no invalid
+packets, no sequence gaps, a detectable common signal, and |skew| within
+--limit-us.
 
 Usage:
   python tools/spectrum_check.py --board 192.168.1.60 --data-port 5002 --seconds 5

@@ -35,8 +35,9 @@ Windows 11 PySide6 desktop spectrum GUI.
 ## Host tools and desktop GUI
 
 - **Core (`host/stm32daq`):** standard-library protocol parser/builder for
-  versions 1–8, standard-library `SpectrumClient` with v8 chunk reassembly and
-  counters, and `spectrum_math` dBFS/peak/THD helpers.
+  v7 raw and v8 spectrum, `SpectrumClient` with v8 chunk reassembly and
+  counters, `spectrum_math` dBFS/peak/THD helpers, and spectrum-only CLI
+  (`daq info/status/rate/sig/config/spectrum`).
 - **Windows 11 PySide6 GUI (`daq spectrum` or
   `python -m stm32daq.gui.spectrum_app`):**
   - connect/configure/start/stop with data-port PID lock
@@ -63,7 +64,7 @@ Windows 11 PySide6 desktop spectrum GUI.
 | Raw v7 regression | 391 pps, 100.07 kSPS/ch, 0 invalid, correlation 1.0000, skew +0.0003 µs, PASS |
 | GUI offscreen live smoke | rc 0, no traceback, lock released, stream stopped, 0 drops |
 | Serial CLI | format/fft/window/avg/fps report/set/invalid rejection and STATUS verified |
-| Host tests | 253 passed |
+| Host tests | 37 passed |
 
 ## Build and flash
 
@@ -89,9 +90,8 @@ python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002
 - The NUCLEO analog inputs are still unbuffered, unipolar 0–3.3 V without
   anti-alias filtering or protection. The M5 analog front end is the next
   hardware milestone.
-- Host packaging retains the inherited portable tool names/window for now; the
-  spectrum GUI is launched from source as above.
-- Raspberry Pi host development is deferred; the current target is Windows 11.
+- Raspberry Pi host development is deferred; the current host target is Windows
+  11 with PySide6.
 
 ## Documentation
 

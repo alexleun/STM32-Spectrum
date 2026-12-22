@@ -1,12 +1,12 @@
-"""Build the portable Windows release folder and ZIP.
+"""Build the portable Windows release folder and ZIP for STM32-Spectrum.
 
 Run from anywhere:
 
     python host\\packaging\\build.py
 
 Output:
-    dist\\STM32-DAQ-<version>-win64\\   portable folder
-    dist\\STM32-DAQ-<version>-win64.zip
+    dist\\STM32-Spectrum-<version>-win64\\   portable folder
+    dist\\STM32-Spectrum-<version>-win64.zip
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def read_version() -> str:
 
 
 VERSION = read_version()
-RELEASE_NAME = f"STM32-DAQ-{VERSION}-win64"
+RELEASE_NAME = f"STM32-Spectrum-{VERSION}-win64"
 
 
 def _version_tuple() -> tuple[int, int, int, int]:
@@ -65,12 +65,12 @@ def _version_info(description: str, internal_name: str, filename: str) -> str:
   kids=[
     StringFileInfo([
       StringTable('040904B0', [
-        StringStruct('CompanyName', 'STM32-DAQ'),
+        StringStruct('CompanyName', 'STM32-Spectrum'),
         StringStruct('FileDescription', '{description}'),
         StringStruct('FileVersion', '{VERSION}'),
         StringStruct('InternalName', '{internal_name}'),
         StringStruct('OriginalFilename', '{filename}'),
-        StringStruct('ProductName', 'STM32-DAQ'),
+        StringStruct('ProductName', 'STM32-Spectrum'),
         StringStruct('ProductVersion', '{VERSION}')
       ])
     ]),
@@ -82,19 +82,11 @@ def _version_info(description: str, internal_name: str, filename: str) -> str:
 
 def write_version_info() -> None:
     (PACKAGING / "version_info.txt").write_text(
-        _version_info("STM32-DAQ host application", "STM32-DAQ", "STM32-DAQ.exe"),
+        _version_info("STM32-Spectrum desktop GUI", "STM32-Spectrum", "STM32-Spectrum.exe"),
         encoding="utf-8",
     )
     (PACKAGING / "version_info_cli.txt").write_text(
-        _version_info("STM32-DAQ command line tools", "daq", "daq.exe"),
-        encoding="utf-8",
-    )
-    (PACKAGING / "version_info_viewer.txt").write_text(
-        _version_info(
-            "STM32-DAQ capture viewer",
-            "STM32-DAQ-Viewer",
-            "STM32-DAQ-Viewer.exe",
-        ),
+        _version_info("STM32-Spectrum command line tools", "daq", "daq.exe"),
         encoding="utf-8",
     )
 
@@ -115,7 +107,7 @@ def build() -> Path:
     if not icon.exists():
         run([sys.executable, str(PACKAGING / "make_icon.py")], cwd=HOST)
 
-    for spec in ("stm32daq.spec", "daq.spec", "viewer.spec"):
+    for spec in ("stm32daq.spec", "daq.spec"):
         run(
             [
                 sys.executable,
@@ -139,8 +131,8 @@ def assemble(dist: Path) -> Path:
     shutil.rmtree(release, ignore_errors=True)
     release.mkdir(parents=True)
 
-    gui = dist / "STM32-DAQ"
-    if not (gui / "STM32-DAQ.exe").exists():
+    gui = dist / "STM32-Spectrum"
+    if not (gui / "STM32-Spectrum.exe").exists():
         raise SystemExit(f"missing GUI build at {gui}")
     for item in gui.iterdir():
         target = release / item.name
@@ -150,29 +142,30 @@ def assemble(dist: Path) -> Path:
             shutil.copy2(item, target)
 
     shutil.copy2(dist / "daq.exe", release / "daq.exe")
-    viewer = dist / "STM32-DAQ-Viewer.exe"
-    if viewer.exists():
-        shutil.copy2(viewer, release / "STM32-DAQ-Viewer.exe")
     readme = (PACKAGING / "README.txt").read_text(encoding="utf-8")
     (release / "README.txt").write_text(
         readme.replace("@VERSION@", VERSION), encoding="utf-8", newline="\r\n"
     )
 
+    for name in ("README.md", "RELEASE_NOTES.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+        source = ROOT / name
+        if source.exists():
+            shutil.copy2(source, release / name)
+
     docs = release / "docs"
-    (docs / "images").mkdir(parents=True, exist_ok=True)
+    docs.mkdir(parents=True, exist_ok=True)
     for name in (
-        "HOST_APP.md",
-        "GUI_PERFORMANCE.md",
-        "NETWORK_TROUBLESHOOTING.md",
-        "TRIGGER_CAPTURE.md",
-        "CAPTURE_VIEWER.md",
+        "UDP_PROTOCOL.md",
+        "ADC_CONFIG.md",
+        "DEVELOPMENT.md",
+        "BOARDS.md",
+        "PINOUT.md",
+        "ROADMAP.md",
+        "SPECTRUM_PLAN.md",
     ):
         source = ROOT / "docs" / name
         if source.exists():
             shutil.copy2(source, docs / name)
-    image = ROOT / "docs" / "images" / "host-app.png"
-    if image.exists():
-        shutil.copy2(image, docs / "images" / "host-app.png")
 
     archive = ROOT / "dist" / f"{RELEASE_NAME}.zip"
     if archive.exists():
@@ -188,7 +181,9 @@ def assemble(dist: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the portable host release")
-    parser.add_argument("--assemble-only", action="store_true", help="reuse the last PyInstaller output")
+    parser.add_argument(
+        "--assemble-only", action="store_true", help="reuse the last PyInstaller output"
+    )
     args = parser.parse_args(argv)
 
     dist = ROOT / "build" / "host" / "dist"

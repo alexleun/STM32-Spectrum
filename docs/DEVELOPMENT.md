@@ -48,11 +48,17 @@ $env:PYTHONPATH = Join-Path $PWD 'host'
 python -m pytest host\tests -q
 ```
 
-If you want the installed `daq` CLI/GUI to use this fork:
+Host setup and CLI/GUI usage:
 
 ```powershell
-python -m pip install -e "host[gui]"
+python -m pip install -e "host[gui,test]"
+daq info --board 192.168.1.60
+daq config --fft 2048 --window blackmanharris --avg 8 --fps 10
+daq spectrum --board 192.168.1.60 --data-port 5002
 ```
+
+The host tree is spectrum-only: protocol v7/v8, spectrum client/reassembly,
+peak/THD math, PySide6 spectrum GUI, spectrum CLI, PID lock and packaging.
 
 ## OpenSpec
 

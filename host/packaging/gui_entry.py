@@ -1,4 +1,4 @@
-from stm32daq.gui.app import run
+from stm32daq.gui.spectrum_app import main
 
 if __name__ == "__main__":
-    raise SystemExit(run())
+    raise SystemExit(main())
