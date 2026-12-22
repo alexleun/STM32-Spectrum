@@ -5,7 +5,7 @@ set(CMAKE_TOOLCHAIN_FILE
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/arm-none-eabi.cmake"
     CACHE FILEPATH "ARM GCC toolchain file")
 
-project(STM32_DAQ LANGUAGES C ASM)
+project(STM32_Spectrum LANGUAGES C ASM)
 
 # Export compile_commands.json for clangd/IntelliSense and AI tooling.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -14,9 +14,10 @@ set(APP_TARGET      ${PROJECT_NAME})
 set(LINKER_SCRIPT   ${CMAKE_CURRENT_SOURCE_DIR}/STM32F746ZGTX_FLASH.ld)
 set(STARTUP_SOURCE  ${CMAKE_CURRENT_SOURCE_DIR}/Core/Startup/startup_stm32f746zgtx.s)
 
-# Per-board static IPv4, as a 32-bit integer. Default 192.168.1.50.
-# Build a fleet member with: build.cmd -BoardIp 192.168.1.51
-set(DAQ_BOARD_IP "0xC0A80132" CACHE STRING "Board static IPv4 as a 32-bit integer")
+# Per-board static IPv4, as an integer. Default 192.168.1.60 for STM32-Spectrum
+# (STM32-DAQ uses 192.168.1.50 on the shared LAN).
+# Build a fleet member with: build.cmd -BoardIp 192.168.1.61
+set(DAQ_BOARD_IP "0xC0A8013C" CACHE STRING "Board static IPv4 as a 32-bit integer")
 
 # Application sources live in App/; CubeMX owns Core/, Drivers/, LWIP/, Middlewares/.
 file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS Core/Src/*.c)
@@ -83,6 +84,8 @@ target_link_options(${APP_TARGET} PRIVATE
     -Wl,--print-memory-usage
     -specs=nano.specs
 )
+
+target_link_libraries(${APP_TARGET} PRIVATE m)
 
 set_target_properties(${APP_TARGET} PROPERTIES
     C_STANDARD 11

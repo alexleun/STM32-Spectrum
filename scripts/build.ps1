@@ -46,6 +46,6 @@ $ErrorActionPreference = 'Stop'
 
 if ($buildExit -ne 0) { throw "Build failed ($buildExit)" }
 
-$elf = Join-Path $BuildDir 'STM32_DAQ.elf'
+$elf = Join-Path $BuildDir 'STM32_Spectrum.elf'
 Write-Host ""
 Write-Host "Built: $elf"

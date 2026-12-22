@@ -335,3 +335,146 @@ def test_layouts_match_header_counts() -> None:
             crc16=0,
         )
         assert struct.unpack_from("<H", header, 20)[0] == len(names)
+
+
+def spectrum_values() -> tuple[tuple[int, ...], ...]:
+    return tuple(
+        tuple(((frame * 2 + ch) * 11 + 5) & 0x0FFF for ch in range(2))
+        for frame in range(256)
+    )
+
+
+def test_v7_golden_fixture_1056_bytes() -> None:
+    raw = (FIXTURES / "v7_packet_1056.bin").read_bytes()
+    assert len(raw) == 1056
+
+    header, payload = p.decode_packet(raw)
+    assert header.version == 7
+    assert header.header_len == 32
+    assert header.flags == p.FLAG_STREAMING | p.FLAG_TICK_VALID
+    assert header.sequence == 0x10203040
+    assert header.timestamp_ms == 0x01020304
+    assert header.sample_rate_hz == 100000
+    assert header.channels == 2
+    assert header.frames == 256
+    assert header.payload_bytes == 1024
+    assert header.sync_tick == 0x11223344
+    assert header.crc16 == 0x686A
+    assert len(payload) == 1024
+    values = p.unpack_frames(payload, 2, 256)
+    assert values == spectrum_values()
+    assert (
+        p.build_packet(
+            sequence=0x10203040,
+            timestamp_ms=0x01020304,
+            sample_rate_hz=100000,
+            values=values,
+            version=7,
+            flags=p.FLAG_STREAMING | p.FLAG_TICK_VALID,
+            sync_tick=0x11223344,
+        )
+        == raw
+    )
+
+
+def test_v7_round_trip_crc_and_rejections() -> None:
+    values = spectrum_values()
+    packet = p.build_packet(
+        sequence=5,
+        timestamp_ms=100,
+        sample_rate_hz=100000,
+        values=values,
+        version=7,
+    )
+    header, payload = p.decode_packet(packet)
+    assert header.version == 7
+    assert header.payload_bytes == 1024
+    assert len(packet) == 1056
+    assert p.unpack_frames(payload, 2, 256) == values
+
+    corrupt = bytearray(packet)
+    corrupt[32 + 100] ^= 0x01
+    with pytest.raises(p.ProtocolError, match="crc"):
+        p.decode_packet(bytes(corrupt))
+
+    with pytest.raises(p.ProtocolError, match="trailing bytes"):
+        p.decode_packet(packet + b"\x00")
+    with pytest.raises(p.ProtocolError, match="short payload"):
+        p.decode_packet(packet[:-1])
+
+    with pytest.raises(p.ProtocolError):
+        p.build_packet(
+            sequence=0,
+            timestamp_ms=0,
+            sample_rate_hz=100000,
+            values=values[:100],
+            version=7,
+        )
+    with pytest.raises(p.ProtocolError, match="v6"):
+        p.build_packet(
+            sequence=0,
+            timestamp_ms=0,
+            sample_rate_hz=100000,
+            values=values,
+            version=7,
+            dio=[0] * 256,
+        )
+
+    bad_rate = bytearray(packet)
+    struct.pack_into("<I", bad_rate, 16, 10000)
+    with pytest.raises(p.ProtocolError, match="v7 spectrum shape"):
+        p.decode_packet(bytes(bad_rate))
+
+
+def test_v7_supported_rates_and_bad_rate() -> None:
+    values = spectrum_values()
+    for rate in (200000, 500000, 1000000):
+        packet = p.build_packet(
+            sequence=1,
+            timestamp_ms=100,
+            sample_rate_hz=rate,
+            values=values,
+            version=7,
+        )
+        header, payload = p.decode_packet(packet)
+        assert header.sample_rate_hz == rate
+        assert p.unpack_frames(payload, 2, 256) == values
+
+    with pytest.raises(p.ProtocolError, match="unsupported sample rate"):
+        p.build_packet(
+            sequence=0,
+            timestamp_ms=0,
+            sample_rate_hz=300000,
+            values=values,
+            version=7,
+        )
+    packet = bytearray(
+        p.build_packet(
+            sequence=1,
+            timestamp_ms=100,
+            sample_rate_hz=500000,
+            values=values,
+            version=7,
+        )
+    )
+    struct.pack_into("<I", packet, 16, 300000)
+    with pytest.raises(p.ProtocolError, match="bad v7 spectrum shape"):
+        p.decode_packet(bytes(packet))
+
+
+def test_parse_hello_spectrum_mode() -> None:
+    text = (
+        "HELLO stm32-daq fw=1.0.0 proto=7 ch=2 frames=256 rate=100000 dio=0 "
+        "board=192.168.1.50 clock=standalone up=12s mode=spectrum\n"
+        "CH 0 CH0 V 811\n"
+        "CH 1 CH1 V 811\n"
+        "CHEND"
+    )
+    info = p.parse_hello(text)
+    assert info.proto == 7
+    assert info.channels == 2
+    assert info.frames == 256
+    assert info.rate_hz == 100000
+    assert info.dio_bits == 0
+    assert info.mode == "spectrum"
+    assert info.names == ("CH0", "CH1")

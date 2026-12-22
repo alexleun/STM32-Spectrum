@@ -16,8 +16,10 @@ Protocol versions:
   3 = 11 channels (A0..A8, VREF, TEMP)
   4/5 = 17 channels (A0..A14, VREF, TEMP), 5 adds sync_tick
   6 = 17 analog channels + 40-word DIO trailer (1472-byte datagram)
+  7 = 2-channel spectrum raw (CH0/CH1), 256-frame paired blocks (1056 bytes)
 The channel count and labels come from the packet header; the layout must
-match the version.
+match the version. If the board reports proto=8 (on-board FFT spectrum mode),
+the tool switches it back to FORMAT RAW before starting the capture.
 """
 from __future__ import annotations
 
@@ -43,15 +45,53 @@ LAYOUTS = {
 }
 LAYOUTS[5] = LAYOUTS[4]
 LAYOUTS[6] = LAYOUTS[4]
+LAYOUTS[7] = ["CH0", "CH1"]
+
+
+def _build_crc_table() -> tuple[int, ...]:
+    table = []
+    for index in range(256):
+        crc = index << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
+        table.append(crc)
+    return tuple(table)
+
+
+_CRC_TABLE = _build_crc_table()
 
 
 def crc16_ccitt(data: bytes) -> int:
     crc = 0xFFFF
     for byte in data:
-        crc ^= byte << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
+        crc = ((crc << 8) ^ _CRC_TABLE[((crc >> 8) ^ byte) & 0xFF]) & 0xFFFF
     return crc
+
+
+def hello_fields(identity: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for token in identity.split()[1:]:
+        if "=" in token:
+            key, value = token.split("=", 1)
+            fields[key] = value
+    return fields
+
+
+def send_command(sock, board, text: str, timeout: float = 1.0) -> str:
+    """Send one control command on the shared socket and return its reply."""
+    try:
+        sock.sendto((text + "\n").encode("ascii"), board)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                data, _ = sock.recvfrom(2048)
+            except socket.timeout:
+                return ""
+            if not data.startswith(MAGIC):
+                return data.decode("ascii", errors="replace").strip()
+    except OSError:
+        return ""
+    return ""
 
 
 def query_hello(sock, board, timeout: float = 1.0):
@@ -85,7 +125,7 @@ def query_hello(sock, board, timeout: float = 1.0):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Receive and validate STM32-DAQ UDP samples")
-    parser.add_argument("--board", default="192.168.1.50", help="board IPv4 address")
+    parser.add_argument("--board", default="192.168.1.60", help="board IPv4 address")
     parser.add_argument("--port", type=int, default=5000, help="UDP control port")
     parser.add_argument("--data-port", type=int, default=5001, help="local UDP data port")
     parser.add_argument("--seconds", type=float, default=5.0, help="capture duration")
@@ -108,6 +148,14 @@ def main() -> int:
     if hello:
         identity, reported = hello
         print(f"device: {identity}")
+        if hello_fields(identity).get("proto") == "8":
+            print("format: board is in spectrum (v8) mode; switching to raw (v7)")
+            print(f"board: {send_command(sock, board, 'STOP')}")
+            print(f"board: {send_command(sock, board, 'FORMAT RAW')}")
+            hello = query_hello(sock, board)
+            if hello:
+                identity, reported = hello
+                print(f"device: {identity}")
     else:
         print("device: no HELLO reply, using the built-in layout")
 
@@ -153,6 +201,7 @@ def main() -> int:
     vref_max = 0
     vref_sum = 0
     vref_count = 0
+    channel_stats: list[list[int]] = []
     version_seen = 0
     start = time.monotonic()
     last_data = start
@@ -201,10 +250,11 @@ def main() -> int:
                     layout = base_layout
                 version_seen = version
                 frame_struct = struct.Struct(f"<{channels}H")
-                vref_index = layout.index("VREF")
+                vref_index = layout.index("VREF") if "VREF" in layout else None
+                channel_stats = [[0xFFFF, 0, 0] for _ in layout]
                 if writer:
                     header = ["timestamp_ms", "sequence", "frame", *layout]
-                    if version >= 6:
+                    if version == 6:
                         header.append("DIO")
                     writer.writerow(header)
             elif version != version_seen or channels != len(layout):
@@ -217,13 +267,16 @@ def main() -> int:
 
             payload = data[header_len:header_len + payload_bytes]
             analog_bytes = nframes * channels * 2
-            expected_payload = analog_bytes + (nframes * 2 if version >= 6 else 0)
+            expected_payload = analog_bytes + (nframes * 2 if version == 6 else 0)
             if payload_bytes != expected_payload or crc16_ccitt(payload) != crc:
+                invalid += 1
+                continue
+            if version == 7 and (nframes != 256 or rate not in (100000, 200000, 500000, 1000000)):
                 invalid += 1
                 continue
             dio = (
                 struct.unpack_from(f"<{nframes}H", payload, analog_bytes)
-                if version >= 6
+                if version == 6
                 else None
             )
             if dio is not None:
@@ -231,7 +284,7 @@ def main() -> int:
 
             if first_seq is None:
                 first_seq = seq
-                expected_seq = seq
+                expected_seq = (seq + 1) & 0xFFFFFFFF
                 first_ts = ts
             else:
                 gap = (seq - expected_seq) & 0xFFFFFFFF
@@ -251,11 +304,19 @@ def main() -> int:
 
             for idx in range(nframes):
                 values = frame_struct.unpack_from(payload, idx * frame_struct.size)
-                vref = values[vref_index]
-                vref_min = min(vref_min, vref)
-                vref_max = max(vref_max, vref)
-                vref_sum += vref
-                vref_count += 1
+                if vref_index is not None:
+                    vref = values[vref_index]
+                    vref_min = min(vref_min, vref)
+                    vref_max = max(vref_max, vref)
+                    vref_sum += vref
+                    vref_count += 1
+                for c_idx, value in enumerate(values):
+                    stats = channel_stats[c_idx]
+                    if value < stats[0]:
+                        stats[0] = value
+                    if value > stats[1]:
+                        stats[1] = value
+                    stats[2] += value
                 if writer:
                     row = [ts, seq, idx, *values]
                     if dio is not None:
@@ -299,7 +360,12 @@ def main() -> int:
     print(f"packet rate  : {pps:.1f} pps")
     print(f"frame rate   : {kframes:.2f} kFrames/s")
     print(f"sample rate  : {ksps_aggregate:.1f} kSPS aggregate ({ksps_per_ch:.2f} kSPS/ch)")
-    print(f"VREF raw     : min {vref_min}  avg {vref_sum / max(vref_count, 1):.1f}  max {vref_max}")
+    if vref_index is not None:
+        print(f"VREF raw     : min {vref_min}  avg {vref_sum / max(vref_count, 1):.1f}  max {vref_max}")
+    else:
+        for name, stats in zip(layout, channel_stats):
+            avg = stats[2] / max(frames, 1)
+            print(f"{name} raw       : min {stats[0]}  avg {avg:.1f}  max {stats[1]}")
     if args.csv:
         print(f"CSV          : {args.csv}")
 

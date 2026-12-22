@@ -1,25 +1,30 @@
-# STM32-DAQ host application
+# STM32-Spectrum host application
 
-Windows host software for the STM32-DAQ board: a PySide6 window for bench and
-site use, and a command-line interface for scripts and diagnostics.
-
-![Host application](../docs/images/host-app.png)
+Windows host software for the STM32-Spectrum board: a PySide6 spectrum desktop
+window, a CLI and a standard-library core (protocol v1-v8, spectrum client,
+reassembly, peak/THD math). The inherited DAQ GUI/CLI/capture framework remains
+in the package for compatibility.
 
 ```bat
 python -m pip install -e "host[gui]"
-daq ui
+daq spectrum --board 192.168.1.60 --data-port 5002
+# raw v7 tools:
+python tools\udp_receiver.py --data-port 5002 --seconds 10
+python tools\spectrum_check.py --data-port 5002 --seconds 5
 ```
 
-- `stm32daq/` — core (stdlib only), CLI, simulator, live window and offline viewer
-- `packaging/` — PyInstaller specs (window, CLI, viewer) and portable release build
-- `tests/` — protocol, recorder, simulator, CLI, viewer and offscreen GUI tests
+- `stm32daq/` — core (stdlib only), CLI, spectrum client, simulator, legacy DAQ
+  window/viewer and the new `gui/spectrum_window.py`/`spectrum_app.py`
+- `stm32daq/spectrum_client.py` — v8 control/stream client and chunk reassembly
+- `stm32daq/spectrum_math.py` — dBFS decode and peak/THD estimation (no Qt)
+- `tests/` — protocol v8, reassembly/client, math and offscreen spectrum GUI
+  tests plus the retained host tests
 
-The user manual is [../docs/HOST_APP.md](../docs/HOST_APP.md); capture-viewer and
-`.daq` format notes are in [../docs/CAPTURE_VIEWER.md](../docs/CAPTURE_VIEWER.md).
-Install the `[gui]` extra only if you want the graphical tools; the CLI and
-tests run without Qt.
+The spectrum GUI lives in the `[gui]` extra; the core, CLI and tests run without
+Qt. See [../README.md](../README.md) and
+[../docs/UDP_PROTOCOL.md](../docs/UDP_PROTOCOL.md) for the current protocol and
+GUI usage.
 
 ```bat
 python -m pytest
-python packaging\build.py
 ```

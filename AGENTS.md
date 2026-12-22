@@ -1,477 +1,194 @@
 # AGENTS.md - STM32-Spectrum
 
-> Private spectrum-analyzer fork of STM32-DAQ. The inherited project context and
-> coding rules below still apply to the working baseline; the spectrum project
-> goals, hardware capability study and milestones are in
-> `docs/SPECTRUM_PLAN.md` and `docs/ROADMAP.md`.
-
-Guidance for AI agents (OpenCode) and humans working in this repository.
+> Spectrum-only fork of STM32-DAQ. Bare-metal dual-channel simultaneous-sampling
+> spectrum analyzer firmware for NUCLEO-F746ZG (STM32F746ZGT6, Cortex-M7).
+> The inherited 17-channel DAQ path has been removed; the firmware boots
+> directly into the spectrum acquisition path.
 
 ## What this project is
 
-Bare-metal DAQ firmware for a **NUCLEO-F746ZG** (STM32F746ZGT6, Cortex-M7).
-It builds with the GCC / CMake / Ninja toolchain bundled in the installed
-STM32CubeIDE 2.2.0 and uses CubeMX-generated LwIP + LAN8742 code.
-
-Current pipeline:
-
-- ADC1 scans 8 channels on a 10 kHz timebase: A0, A1, A2, A6, A7, A8, VREFINT, temperature.
-- ADC3 scans 9 more on the same trigger: A3, A4, A5, A9-A14 (17 channels per frame, 40-frame blocks).
-- DMA2 Stream 0 fills two 64-frame blocks in circular mode.
-- The ADC callbacks pair each ADC1 half with the matching ADC3 half into a
-  16-block SPSC ring.
-- LwIP (bare-metal, `NO_SYS=1`) streams one block per UDP datagram to the host.
-- A status UI shows heartbeat/acquisition/link/stream LEDs, a serial dashboard,
-  and an interactive command console.
+- **Firmware target:** `STM32_Spectrum` (`build/Debug/STM32_Spectrum.elf/.bin/.hex`).
+- **Acquisition:** ADC1+ADC2 regular simultaneous mode at selectable
+  **100/200/500 kSPS and 1 MSPS per channel** (50-500 kHz Nyquist), 12-bit, on
+  `CH0=A0/PA3 (IN3)` and `CH1=A1/PC0 (IN10)`. 15-cycle sample time for
+  100/200/500 kSPS, 3-cycle sample time for 1 MSPS.
+- **Trigger:** TIM2 update TRGO (`TIM_TRGO_UPDATE`) into ADC1
+  (`ADC_EXTERNALTRIGCONV_T2_TRGO`, rising edge), **no TIM2 interrupting/update
+  ISR**. ARR is computed from the 108 MHz TIM2 clock (`/rate - 1`).
+- **DMA:** DMA2 Stream 0 / Channel 0, circular, 32-bit words from `ADC->CDR`
+  (CH0 low half, CH1 high half), double half buffer `2 x 256` words.
+- **Blocks:** 256 frames interleaved `(CH0, CH1)` u16 = 1024 B payload,
+  64-block drop-newest SPSC ring (~16 ms margin at 1 MSPS).
+- **Transport:** protocol v7 raw (boot default) = 32-byte header + 1024-byte
+  payload, CRC-16 (RAM table), 1056-byte UDP datagram, ~391 to ~3906 packets/s
+  depending on rate. Protocol v8 (`FORMAT SPECTRUM`) = chunked on-board FFT
+  spectrum frames, 16-byte spectrum header + planar CH0/CH1 `uint16` dBFS
+  magnitudes, up to 1072-byte datagram.
+- **On-board analyzer:** `spectrum_analysis.c/h` computes 1024/2048/4096-point
+  windowed real FFT (default 4096 Hann), removes DC, averages linear amplitude
+  exponentially (1-64, default 4), emits at 1-50 fps (default 15) using window
+  decimation, and encodes `(dBFS + 120) * 256` relative to a 2048-count sine.
+  `FORMAT RAW|SPECTRUM`, `FFT`, `WINDOW`, `AVG`, `FPS` are idle-only and match
+  the serial CLI; raw streaming stays selectable for bench tools.
+- **PA4 test tone:** DAC1_OUT1 via `sig_gen` (table + TIM6 + DMA1 Stream 5), off
+  by default; 1 Hz-31.25 kHz, used for common-tone simultaneous-sampling checks.
+- **Host:** Python standard-library core/CLI (`spectrum_client.py`,
+  `spectrum_math.py`, protocol v7+v8) plus Windows 11 PySide6 desktop spectrum
+  GUI under `host/stm32daq/gui/spectrum_window.py`/`spectrum_app.py`, launched
+  with `daq spectrum` or `python -m stm32daq.gui.spectrum_app`.
 
 ## Hardware facts
 
 | Item | Value |
 |---|---|
 | Board | NUCLEO-F746ZG, STM32F746ZGT6, LQFP144 |
-| Debug probe | on-board ST-LINK/V2-1 (SN varies by board) |
-| Probe firmware | V2J48M35 (mbed-enabled: `E:` MBED drive + ST-LINK VCP) |
-| Virtual COM port | ST-LINK VCP, usually COM4 or COM5; `monitor.ps1` auto-detects it |
-| Target voltage | ~3.2-3.3 V when powered |
-| HSE / SYSCLK | 8 MHz bypass / 72 MHz |
-| ADC inputs | A0=PA3 (IN3), A1=PC0 (IN10), A2=PC3 (IN13), A3=PF3 (ADC3_IN9), A4=PF5 (ADC3_IN15), A5=PF10 (ADC3_IN8), A6=PA5 (IN5), A7=PA6 (IN6), A8=PB1 (IN9), A9=PC2 (ADC3_IN12), A10=PF4 (ADC3_IN14), A11=PF6 (ADC3_IN4), A12=PF7 (ADC3_IN5), A13=PF8 (ADC3_IN6), A14=PF9 (ADC3_IN7) |
-| Bench signal | PA4 = DAC1_OUT1 signal generator (table + TIM6 + DMA1 Stream 5), off by default; `sig on` or `debug sig on` |
-| Digital I/O | GPIOE PE0-PE15 = DIO0-DIO15, 16-bit port; inputs pull-down after reset; 3.3 V CMOS only; `DIO` UDP/serial commands; synchronously sampled on every trigger in protocol v6 |
-| Internal ADC | VREFINT (IN17), temperature (IN18) |
-| Acquisition rate | 10 kHz trigger, 10 kSPS per channel, 170 kSPS aggregate (17 ch) |
-| Block / packet | 40 frames × 17 analog u16 + 40-word DIO trailer = 1440 B payload, 32 B header (protocol v6; 1472 B datagram) |
+| Debug probe | on-board ST-LINK/V2-1, VCP USART3 115200 (current board COM6) |
+| HSE / SYSCLK | 8 MHz bypass / 216 MHz (voltage scale 1, overdrive, 7 WS, I-cache); APB1 54 MHz (timer 108 MHz), APB2 108 MHz |
+| ADC clock | 27 MHz (PCLK2/4); 15-cycle sample = 27 cycles = 1.0 µs (used ≤500 kSPS); 3-cycle sample = 15 cycles = 0.556 µs (1 MSPS) |
+| Spectrum inputs | CH0 = A0/PA3 (ADC1+ADC2 IN3), CH1 = A1/PC0 (ADC1+ADC2 IN10) |
+| Test signal | PA4 = DAC1_OUT1, off by default (`SIG ...`) |
 | LEDs | LD1 PB0, LD2 PB7, LD3 PB14, active high |
-| User button | B1 on PC13, active-high (SB173 ON, SB180 OFF); PA0 wakeup alternative also active-high |
+| User button | B1 PC13, active-high, external pull-down; **no internal pull** |
 | Ethernet | RMII, LAN8742A PHY address 0 |
-| Board IPv4 | `192.168.1.50/24` default; per-board via `build.cmd -BoardIp` |
+| Board IPv4 | `192.168.1.60/24` default for STM32-Spectrum (STM32-DAQ uses `.50`); override via `build.cmd -BoardIp` |
 | Board MAC | UID-derived `02:xx:xx:xx:xx:xx`, unique per MCU |
-| PC (test host) | `192.168.1.106` |
-| UDP control/data | `5000` / `5001` |
-
-`DAQBoard.ioc` is the source of truth for ETH/LwIP, USART3, USB, I2C, clocks,
-pins, and the whole acquisition path (ADC1 eight-rank scan, ADC3 three-rank scan,
-TIM2 10 kHz, DMA2 Stream 0 for ADC1, DMA2 Stream 1 for ADC3, DAC1 + TIM6 bench
-signal, PA3/PC0/PC3/PA5/PA6/PB1/PF3/PF5/PF10 analog). `App/Src/acq.c` only holds
-the pair-and-merge publication, the SWSTART trigger, clock validation, stats and
-test hooks. See
-`docs/ADC_CONFIG.md` for the settings table and generated-code evidence.
-
-## Toolchain
-
-`scripts/env.ps1` discovers everything from
-`D:\ST\STM32CubeIDE_2.2.0\STM32CubeIDE\plugins` (override with
-`$env:STM32CUBEIDE_ROOT`):
-
-- `arm-none-eabi-gcc` 14.3.1, CMake 4.3, Ninja
-- `STM32_Programmer_CLI` 2.23
-- OpenOCD 0.12 (ST fork) and its scripts
-- `arm-none-eabi-gdb`
-- STM32CubeMX 6.18.1 at `$env:STM32CUBEMX`
-- STM32Cube F7 package at `$env:STM32CUBE_FW_F7` (HAL sources and CubeMX DB)
-
-The HAL, CMSIS, BSP and LwIP sources are **not committed**. Run
-`fetch-deps.cmd` once after cloning; it copies them from the package above into
-`Drivers/` and `Middlewares/`, which are git-ignored.
+| PC (test host) | `192.168.1.106/24` static (or another `.1.x` in `192.168.1.0/24`) |
+| UDP | control `5000`, data `5001` default (`START <port>` selects another) |
 
 ## Commands
 
-Use the `.cmd` wrappers; they enable `-ExecutionPolicy Bypass` automatically.
-
 ```bat
-fetch-deps.cmd            :: copy ST HAL/CMSIS/BSP/LwIP from the local CubeF7 package
-build.cmd                 :: Debug build
-build.cmd -Config Release
-build.cmd -Clean
-build.cmd -BoardIp 192.168.1.51   :: build a fleet member with a unique IP
-flash.cmd                 :: SWD flash, resets and runs
-flash.cmd -MbedOnly       :: force the MBED drag-and-drop path
-flash.cmd -StlinkSn <SN>  :: select a specific ST-LINK when several are attached
-flash.cmd -BoardIp 192.168.1.51   :: rebuild for that IP, then flash
-host-ip.cmd               :: set only the wired host NIC to 192.168.1.106/24
-run.cmd                   :: flash + 8 s of serial capture
-monitor.cmd -Seconds 10   :: read COM4
-debug.cmd                 :: OpenOCD + GDB, breaks at main()
-debug.cmd -Batch          :: non-interactive: stop at main, backtrace, exit
-probe.cmd                 :: ST-LINK, COM ports, MBED drive, busy tools
-cubemx.cmd -DryRun        :: show what CubeMX regeneration would change
-cubemx.cmd                :: regenerate and sync CubeMX-owned sources
-clean.cmd
+fetch-deps.cmd                 :: copy ST HAL/CMSIS/LwIP into Drivers/Middlewares (once)
+build.cmd                      :: Debug build (STM32_Spectrum)
+build.cmd -Clean               :: clean configure/build
+build.cmd -BoardIp 192.168.1.60
+flash.cmd                      :: SWD flash + reset
+flash.cmd -BoardIp 192.168.1.60
+monitor.cmd -Port COM6 -Seconds 10
+debug.cmd -Batch               :: OpenOCD + GDB smoke
+probe.cmd                      :: ST-LINK, COM ports, MBED drive
 ```
 
-Host capture:
-
-```bat
-python tools\udp_receiver.py --seconds 10
-python tools\udp_receiver.py --seconds 10 --csv capture.csv
-```
-
-Equivalent PowerShell:
+Host/tests (this fork's `host/` on `PYTHONPATH` if global editable install
+points elsewhere):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\flash.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\monitor.ps1 -Seconds 10
+$env:PYTHONPATH = Join-Path $PWD 'host'
+python -m pytest host\tests -q
+python tools\udp_receiver.py --data-port 5002 --seconds 10
+python tools\spectrum_check.py --data-port 5002 --seconds 5
+# Windows 11 desktop spectrum GUI (needs host[gui]); takes the data-port PID lock
+python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002
+# or, after installing the host package: daq spectrum --data-port 5002
 ```
 
-### Flash paths (in order)
+CMake caches `DAQ_BOARD_IP`; pass `-BoardIp` explicitly when changing address.
+Default is `192.168.1.60` (`0xC0A8013C`).
 
-1. **STM32CubeProgrammer over SWD** - normal path, verifies and resets.
-2. **OpenOCD over SWD** - automatic fallback.
-3. **MBED drive (E:)** - last resort; copies `STM32_DAQ.bin` to the drive.
-   A `FAIL.TXT` on the drive means programming failed.
-
-If SWD fails with `DEV_CONNECT_ERR` or OpenOCD reports `LIBUSB_ERROR_ACCESS`,
-check `probe.cmd`: an open **STLinkUpgrade** window owns the probe and must be
-closed. Also verify the target is powered (JP1/IDD fitted, ~3.3 V).
-
-## Verification
-
-A change is only "done" when it has been built **and** observed on hardware.
-
-1. `build.cmd` - must end with the RAM/FLASH usage table and exit 0.
-2. `flash.cmd` - must end with "Flashed via SWD".
-3. `monitor.cmd -Seconds 6` - expect a status line every 2 s:
-
-```text
-[    2.019] ACQ  9984Hz blk=312 drop=0 err=0 | NET up stream=off tx=0 skip=0 | vref=1493 temp=938
-```
-
-Press B1: short press toggles compact/dashboard, long press prints `help`.
-4. `python tools\udp_receiver.py --seconds 10` - expect ~156 pps,
-   10.00 kSPS/channel, 0 invalid packets, VREF 1491-1499.
-5. A 60-second capture is the regression check: 0 invalid, 0 board drops,
-   at most one initial sequence gap (ARP).
-
-For logic changes, use `debug.cmd -Batch` or `debug.cmd`.
-
-## Repository layout
-
-```text
-App/Inc, App/Src          application code (safe to edit)
-  acq.c/h                 ADC1/TIM2/DMA2 BSP + DMA callbacks
-  acq_ring.c/h            16-block SPSC ring
-  net_udp.c/h             UDP control/data plane
-  ui.c/h                  LED state machine, dashboard, CLI
-  app.c/h                 orchestration + printf retarget
-Core/                     CubeMX-generated startup, clock, IRQ, HAL MSP
-Drivers/                  local only: CMSIS, STM32F7 HAL, LAN8742 BSP (fetch-deps)
-LWIP/App, LWIP/Target     CubeMX-generated LwIP init and ethernetif
-Middlewares/Third_Party/LwIP  local only: LwIP 2.1.2 (fetch-deps)
-cmake/                    cross-compilation toolchain file
-scripts/                  build/flash/monitor/debug/probe/cubemx/fetch-deps helpers
-tools/                    host capture, channel check, skew, lifecycle scripts
-host/                     Windows host application (core + CLI + PySide6 window)
-  stm32daq/protocol.py    packet/HELLO codec
-  stm32daq/client.py      UDP control + receive thread
-  stm32daq/session.py     capture state, wall-clock anchor, display metadata, markers
-  stm32daq/recorder.py    CSV/.daq sinks + meta.json + events.log
-  stm32daq/daqfile.py     compact .daq record writer/index/reader
-  stm32daq/trigger.py     host-side analog/DIO trigger engine
-  stm32daq/interp.py      commands shared by the console and the CLI
-  stm32daq/sim.py         loopback board simulator
-  stm32daq/netcheck.py    adapter diagnosis, scan, command generation
-  stm32daq/gui/           PySide6 live window, ribbon, trigger dialog, offline viewer
-  packaging/              PyInstaller specs, icon, release build script
-docs/                     protocol, host app, pinout, development notes
-  GUI_PERFORMANCE.md      GUI benchmark method, before/after matrix, optimizations
-  NETWORK_TROUBLESHOOTING.md  another PC host IP, firewall and venv Python redirector
-  TRIGGER_CAPTURE.md      host-side triggered capture semantics, interfaces and metadata
-  CAPTURE_VIEWER.md       .daq binary format and offline CSV/.daq capture viewer
-DAQBoard.ioc              CubeMX hardware configuration
-STM32F746ZGTX_FLASH.ld    linker script
-CMakeLists.txt            build definition
-openocd.cfg               OpenOCD board config (stlink-dap driver)
-build/                    generated, ignored
-```
-
-## Host application
-
-The host side lives in `host/` and is independent of the firmware build (the
-CMake glob only covers `App/`, `Core/`, `Drivers/`).
-
-```bat
-python -m pip install -e "host[gui]"     :: core + window
-python -m pytest host\tests              :: 231 tests, no hardware needed
-daq info --board 192.168.1.51
-daq capture --board 192.168.1.51 --seconds 60
-daq view <capture-folder>
-daq ui
-python host\packaging\build.py           :: portable folder + zip in dist\
-```
-
-Rules that keep it coherent:
-
-- The core (`protocol`, `client`, `session`, `recorder`, `interp`, `cli`, `sim`,
-  `netcheck`) is standard-library only; Qt lives behind `stm32daq.gui` and the
-  `[gui]` extra, so the CLI works on a machine without PySide6.
-- The console pane and the CLI call the same interpreter, so a command must
-  behave identically in both. Add commands in `interp.py`, not in the window.
-- Only one process may own the UDP data ports; the window and `daq capture` take
-  the same PID lock (`stm32daq/pidlock.py`). One window can hold several boards
-  at once on 5001-5010, one tab and one session per board. Do not bypass the
-  lock.
-- A capture folder is `data.csv` (csv format) or `data.daq` (binary format)
-  plus `meta.json` and `events.log`. `meta.json` is the data dictionary (names,
-  display names/format calculations, units, logged flags, firmware, time anchor);
-  never write a session without it.
-- Each board keeps its own View and Log selections in `board_channels`. A capture
-  contains only that board's logged channels, in `HELLO` order, and `meta.json`
-  names the CSV columns and flags every descriptor. Do not assume a fixed 17
-  CSV columns.
-- Board trends live in `BoardViewArea` (`gui/views.py`) with Tabs, Grid and
-  Overlay modes. Do not hard-code two boards: the grid scales with the connected
-  count, and the overlay draws one selected channel per board.
-- The recorder never drops silently: a full queue increments `lost`, visible in
-  the UI and the session metadata.
-- Do not block the GUI thread on sockets or disk. The client owns the receive
-  thread, the recorder owns its writer thread, and the window repaints on a
-  timer from ring buffers.
-- The demo mode runs the simulator in-process; if it looks slow on a busy
-  machine that is a demo artifact, not a board measurement.
-- `docs/HOST_APP.md` is the user manual and `docs/CAPTURE_VIEWER.md` documents
-  the `.daq` format/viewer; keep the screenshot generator
-  (`host/scripts/screenshot.py`) and its image in sync with the UI.
-- Viewer code (`stm32daq/gui/viewer.py`) is offline/read-only and must not take
-  the UDP capture lock; `.daq` payloads and CSV columns stay raw/canonical while
-  display metadata is additive in `meta.json`. Trigger captures use the same
-  Session/recorder path and must remain marked incomplete/failed on errors.
-
-## Coding rules
+## Firmware rules
 
 - C11, ST HAL, no dynamic allocation, no blocking delays in `App_Loop()`.
-- Keep application logic in `App/`; expose small `App_*`, `Acq_*`, `Net_*`,
-  `UI_*` functions.
-- Use `HAL_GetTick()` and unsigned subtraction for timing
-  (`(now - last) >= period`).
-- `printf()` goes to USART3 through `__io_putchar()`; `stdout` is unbuffered.
-  Do not print from DMA/Ethernet ISRs.
-- The DMA callbacks only copy a block and update ring indices.
+- `App_Loop()` polls LwIP and drains up to 16 spectrum blocks per pass: raw mode
+  calls `Net_SendBlock()` (v7), spectrum mode feeds `SpectrumAnalysis_FeedBlock()`
+  and sends completed frames with `Net_SendSpectrumFrame()` (v8 chunks). Keep it
+  non-blocking; never call analysis/FFT from a DMA callback.
+- Analyzer config lives in `spectrum_analysis.c/h`; keep `FORMAT`/`FFT`/`WINDOW`/
+  `AVG`/`FPS` refused while streaming (`ERR ... BUSY`) and keep `HELLO`/`STATUS`
+  reporting active analysis fields. Boot default stays `FORMAT RAW` so v7 tools
+  remain compatible; the GUI switches to `FORMAT SPECTRUM`.
+- DMA callbacks (`HAL_ADC_ConvHalfCpltCallback`, `HAL_ADC_ConvCpltCallback`,
+  `HAL_ADC_ErrorCallback`, defined in `App/Src/spectrum.c`) only copy a half
+  into the ring / increment error counters; no `printf` from ISRs.
 - The SPSC ring is **drop-newest**: a full ring discards the incoming block and
   increments `dropped`. Never move the consumer index from the producer.
-- `USART3_IRQHandler` lives in `App/Src/ui.c`; the `.ioc` does not enable the
-  USART3 interrupt, so CubeMX does not generate it. Keep it in sync with the UI.
-- B1 is **active-high on PC13**. Keep PC13 as an input with **no pull**; the
-  `.ioc` EXTI-rising/no-pull setting is correct. Never add an internal pull-up:
-  it holds PC13 high and masks every press.
-- ADC sequencing uses a TIM2 update ISR that writes `ADC_CR2_SWSTART` to ADC3
-  and then ADC1. ADC1, ADC3, TIM2 and DMA2 are configured in `DAQBoard.ioc`;
-  regenerate with `cubemx.cmd` after changing them. The hardware TIM2→ADC TRGO
-  route was tested and did not trigger the ADC; do not "fix" this back to TRGO
-  without re-verifying with a scope/register dump.
-- The ADC1 scan must finish inside one 100 µs trigger period. It is 31.8 µs at
-  the current 36 MHz ADC clock (PCLK2/2) with 8 ranks. At 18 MHz it was 59 µs,
-  and with ADC3 also converting the ADC1 `SWSTART` was sometimes ignored, losing
-  ~1.5 % of sequences. Do not lower the ADC clock back to PCLK2/4 without
-  re-testing for trigger loss (`FAULT: ADC sync`).
-- The channel merge inside the DMA callback is as timing-critical as the scan. A
-  table-driven loop with indirect indexing slowed the callback enough to lose
-  ~11 % of triggers. Keep the merge unrolled (`ACQ_CHANNEL_MAP` X-macro).
-- **The TIM2 trigger ISR must outrank the ADC DMA ISR** (TIM2 priority 4, DMA2
-  Stream 0/1 priority 5). If the merge delays the trigger ISR, the timer's single
-  pending bit coalesces two updates and triggers are silently lost (~11 %). This
-  was the cause of a 8,880 Hz reading with 17 channels.
-- **The packet CRC must be table driven.** The bit-by-bit CRC-16 over a 1360-byte
-  block cost several hundred microseconds; at 250 blocks/s that starved the main
-  loop and the ring overflowed (`drop` climbing). Same checksum value, ~8x faster.
-- **A runtime rate change must reset TIM2's counter.** TIM2 is a 32-bit counter:
-  after lowering the reload value while the counter is above it, the timer counts
-  through 2^32 before the next update, which stalls triggers for about a minute
-  (status shows `ACQ 0Hz` with `err=0`). `Acq_SetRate()` writes
-  `__HAL_TIM_SET_COUNTER(&htim2, 0)` right after the new autoreload.
-- PA4 is a **bench signal output**: DAC1_OUT1 driven from a 256-point table by
-  TIM6 through DMA1 Stream 5. Waveforms are sine, triangle, ramp, square, saw and
-  DC, 1 Hz-10 kHz; it is off by default and controlled with `sig ...` (the old
-  `debug sig on|off` is the 122.07 Hz triangle skew preset). CubeMX owns the DAC, TIM6 and
-  the DMA request; do not add a second DMA init. The output buffer cannot reach
-  the rails (about 61-4043 counts).
-- **Digital I/O is GPIOE PE0-PE15 = DIO0-DIO15.** CubeMX owns the boot state
-  (all 16 as `GPIO_Input` with pull-down, labels `DIO0`-`DIO15`); `App/Src/dio.c`
-  keeps the shadow state and reconfigures direction/pull with HAL at run time.
-  `Dio_Init()` is called from `App_Init()` after `MX_GPIO_Init()`. Write the output
-  latch before switching pins to output, keep `DIO RESET`/boot as all inputs
-  pull-down, and use 3.3 V CMOS only (no 5 V). Do not add a second GPIO init in
-  `acq.c` or another module. `DIO` commands are shared by UDP and the serial
-  console through `Dio_Execute()` and must not disturb streaming.
-- **Synchronous DIO sampling is part of the trigger path.** `Acq_TriggerFromISR()`
-  calls the ISR-safe `Dio_ReadPins()` (direct `GPIOE->IDR` read) and stores one
-  16-bit word per trigger into `s_dio_buffer[2][40]` using `s_dio_index` and
-  `s_dio_slot`; the two slots mirror the ADC1/ADC3 DMA halves. `Acq_Start()`
-  seeds frame 0 for the initial conversion started by `HAL_ADC_Start_DMA()` and
-  starts the trigger counter at index 1, so each DMA half completes with all 40
-  DIO words sampled. The merge copies the matching slot into `AcqBlock.dio` and
-  `AcqRing_Push()` copies samples + DIO. Do not sample DIO in the DMA callback
-  or main loop (it would lose transitions/break frame alignment), and do not add
-  work to the trigger ISR that could delay TIM2/DMA callbacks.
-- **Protocol v6 appends the DIO trailer after the analog payload**: 40 LE
-  uint16 words (one per frame, bit N = DIO<N>/PE<N>) after the 1360-byte analog
-  payload, `payload_bytes=1440`, CRC over all 1440 bytes, 32-byte header,
-  1472-byte datagram (the max UDP payload under a 1500-byte MTU). Keep the
-  static size assert and the host/tools accepting v1-v6; v1-v5 have no trailer.
-  `HELLO` reports `proto=6` and `dio=16` with the 17 analog descriptors unchanged.
-- **Arduino digital D11 is PA7 = `RMII_CRS_DV`.** A jumper on it (for example to
-  3V3) holds the PHY's CRS_DV line, so the link still reports up but no frames
-  pass. Use the Morpho pins labelled PA5/PA6/PB1 for the A6-A8 inputs.
-- Do not move `.RxDescripSection` / `.TxDescripSection`; they are writable RAM
-  sections used by the ETH DMA.
-- Do not lower the LwIP heap region (`0x20048000-0x2004BFFF`) without checking
-  `.bss`, stack, and ETH descriptors in the map file.
-- Adding `.c` files under `App/Src`, `Core/Src`, or the HAL `Src` directory is
-  picked up by the CMake glob (re-run configure if needed).
+- Do not add work to DMA callbacks that delays copies at up to 3906 blocks/s.
+- `Spectrum_Start()` reconfigures ADC1/ADC2/common CCR/DMA2 Stream 0/TIM2 at
+  boot because the CubeMX `.ioc` still carries the inherited DAQ pin/peripheral
+  setup. Keep `spectrum.c` as the owner of that runtime configuration unless
+  the `.ioc` is deliberately regenerated for dual-mode. `DAQBoard.ioc` RCC is
+  synced to 216 MHz (PLL M4/N216/P2/Q9, APB1/4, APB2/2, ADC PCLK2/4 = 27 MHz);
+  CubeMX generates voltage scale 1, over-drive, `FLASH_LATENCY_7` and preserves
+  `SCB_EnableICache()` in `USER CODE BEGIN Init`. Re-run `cubemx.cmd -DryRun`
+  then `cubemx.cmd` (click the confirmation) after `.ioc` edits.
+- Rate changes are refused while streaming (`RATE BUSY`). 1 MSPS uses 3-cycle
+  sampling (requires low impedance source; PA4 jumper works on the bench) and
+  reconfigure/restart acquisition because sample time changes; 100/200/500 kSPS
+  share 15-cycle sampling and update TIM2 ARR/counter. Keep the 64-block ring
+  (status printf over blocking UART takes ~13 ms; ring margin at 1 MSPS ~16 ms).
+- Keep the CRC table in RAM (`crc16_init` copies it at `Net_Init`) and unrolled
+  byte loop; flash-resident table caused ring drops at ≥500 kSPS.
+- `SIG` generator uses DAC1 + TIM6 + DMA1 Stream 5; CubeMX owns DAC/TIM6 init.
+  Do not add a second DMA init.
+- Do **not** start/stop TIM2 with update interrupt in spectrum mode; TIM2 must
+  stay a plain 100 kHz TRGO source. Do not switch ADC1 back to `SWSTART`.
+- B1 is active-high on PC13 with external pull-down; keep PC13 input with no
+  pull (do not add pull-up).
+- USART3 RX is single-byte IRQ with blocking echo; scripted serial writes must
+  be paced (~8 ms/char) or characters/echo can drop. UDP acquisition is
+  unaffected.
+- Do not print from Ethernet/USART RX/DMA ISRs.
+- Keep app logic in `App/`; expose small `App_*`, `Spectrum_*`, `Net_*`,
+  `UI_*`, `SigGen_*` functions.
+- Use `HAL_GetTick()` and unsigned subtraction for timing (`(now - last) >= period`).
+- `printf()` goes to USART3 through `__io_putchar()` with unbuffered stdout.
+- Do not commit or push unless the user explicitly asks.
 
-## CubeMX workflow
+## Tools and host
 
-`scripts/cubemx.ps1`:
+- `tools/udp_receiver.py`: general v1-v7 receiver, validates protocol v7
+  spectrum packets and optional CSV capture; raw format expected (send
+  `FORMAT RAW` first if needed).
+- `tools/spectrum_check.py`: validates rate/CRC and estimates CH0/CH1 lag using
+  a common PA4 tone (`--no-setup` for external tone; default `--board 192.168.1.60`);
+  raw format expected.
+- Host `protocol.py` accepts v1-v8; `spectrum_client.py` reassembles v8 chunks
+  and exposes `SpectrumFrame`; `spectrum_math.py` decodes dBFS and estimates
+  peak/THD without Qt. Keep core standard-library-only; Qt stays behind
+  `stm32daq.gui`/`[gui]`. The spectrum GUI uses its own `daq spectrum` command
+  and holds the UDP data-port PID lock while open.
+- For the common-tone skew proof, wire **PA4 (DAC1_OUT1) to both A0 (PA3) and
+  A1 (PC0)**; expect skew near 0 µs (limit ±1 µs) and correlation near 1.
+- Host core (`protocol`, `client`, `session`, `recorder`, etc.) is standard
+  library only; Qt lives behind `stm32daq.gui`/`[gui]`. Add commands in
+  `interp.py` so console and CLI stay consistent. Only one process may own the
+  UDP data ports (PID lock).
+- Host defaults to board `192.168.1.60`; use `--board 192.168.1.50` explicitly
+  for an STM32-DAQ board on the same LAN.
 
-1. Copies `.ioc`, `Core/`, `LWIP/`, `.mxproject` to `build/cubemx-sync/DAQBoard`.
-2. Runs CubeMX headless with the correct `config load` command (not `load`).
-3. Verifies `App_Init`/`MX_LWIP_Init` survived in `main.c`.
-4. Syncs `Core/`, `LWIP/`, `Middlewares/`, `.mxproject`, `.ioc` back.
+## Verification requirements
 
-**CubeMX 6.18 still opens a confirmation window even with `-q`.** Generation
-does not start until someone clicks OK/Yes, so an unattended run looks like a
-hang. The script waits up to `-TimeoutSec` (default 900 s) and prints a reminder
-every 20 s; watch the screen and click the dialog. If it times out, that is the
-first thing to check.
+A firmware change is done only after:
+1. `build.cmd` ends with RAM/FLASH table and exit 0.
+2. `flash.cmd` reports "Flashed via SWD".
+3. `monitor.cmd -Port COM6 -Seconds 6` shows `SPEC` lines at the active rate
+   with `drop=0 err=0` (boot default 100 kHz).
+4. `python tools\udp_receiver.py --data-port 5002 --seconds 10` shows
+   ~391 pps at boot (~100 kSPS/ch), 0 invalid.
+5. `python tools\spectrum_check.py --data-port 5002 --seconds 5` passes
+   (needs PA4→A0/A1 wiring; for 1 MSPS test `RATE 1000000` first, optionally
+   `--tone-hz 31250`).
+6. On-board FFT: with `FORMAT SPECTRUM` and PA4 tone, verify v8 chunks/frames
+   at 100 kSPS and 1 MSPS (peak frequency within one bin, dBFS calibrated,
+   CH0/CH1 match, 0 board drops), then restore/verify `FORMAT RAW` v7.
+7. `python -m pytest host\tests` passes for host changes (includes v8
+   protocol/reassembly/client/math and offscreen PySide6 GUI tests); run
+   OpenSpec validation (`openspec validate --specs --strict`) after spec/doc
+   changes.
 
-`Drivers/` is intentionally not synced. Because ADC1/TIM2/DMA2 are represented
-in the `.ioc`, CubeMX keeps `HAL_ADC_MODULE_ENABLED`/`HAL_TIM_MODULE_ENABLED`
-and leaves `Drivers/STM32F7xx_HAL_Driver/Src/stm32f7xx_hal_adc*.c` and
-`stm32f7xx_hal_tim*.c` in place. If a regeneration ever removes them, fix the
-`.ioc` rather than re-adding a manual restore step to the script.
-
-Use `cubemx.cmd -DryRun` before a real sync to see the file diff.
-
-## Multi-board static IP
-
-The production DAQ LAN has no DHCP server. Use fixed addresses on both ends:
-
-- **Host**: run `host-ip.cmd` once as administrator. It sets only the wired
-  Ethernet NIC to `192.168.1.106/24`; Wi-Fi remains on DHCP.
-- **Boards**: build each with a unique address:
-
-  ```bat
-  build.cmd -BoardIp 192.168.1.50
-  flash.cmd
-  build.cmd -BoardIp 192.168.1.51
-  flash.cmd
-  ```
-
-  or `flash.cmd -BoardIp 192.168.1.51` to rebuild and flash in one step.
-  The default is `192.168.1.50`; the banner and `status` show the active address.
-- The host receiver takes `--board 192.168.1.51` when targeting another member.
-
-### Test fleet
-
-| Label | IP | ST-LINK SN | COM | MBED |
-|---|---|---|---|---|
-| DAQ-01 | `192.168.1.50` | `<SN>` | `COM4` | `E:` |
-| DAQ-02 | `192.168.1.51` | `<SN>` | `COM5` | `F:` |
-
-Select the probe with `flash.cmd -StlinkSn <SN>`. With multiple VCPs, pass
-`-Port COM4` or `-Port COM5` to `monitor.cmd`. MAC addresses are derived from the
-MCU UID at runtime, so each board is unique. See `docs/BOARDS.md`.
-
-## Test hooks (serial CLI)
-
-The UI exposes deterministic diagnostics for the edge cases:
+## Layout
 
 ```text
-rate [<hz>]               show or set the trigger rate (10000/5000/2000/1000)
-debug fault               inject an acquisition fault (reset to recover)
-debug stall <ms>          stop draining acquisition blocks for N ms
-debug txskip <ms>         simulate UDP TX backpressure for N ms
-debug linkdown            simulate link down (control path stays up)
-debug linkup              restore simulated link state
-debug sig on|off          alias for the 122.07 Hz triangle skew preset
-sig [args]                PA4 signal generator: status, on, off, wave, freq,
-                          amp, offset, reset
+App/Inc, App/Src          spectrum.c, spectrum_analysis.c, app.c, net_udp.c, ui.c, sig_gen.c, num_parse.h
+Core/                     CubeMX-generated startup, clock, USART3, IRQ, HAL MSP
+LWIP/                     CubeMX-generated LwIP init + ethernetif
+Drivers/, Middlewares/    local only (fetch-deps), git-ignored
+DAQBoard.ioc              CubeMX hardware source (clock, pins, DAC/TIM6, LwIP)
+scripts/                  build/flash/monitor/debug/probe/cubemx/package
+tools/                    udp_receiver.py, spectrum_check.py (raw v7)
+host/                     Python host core/CLI/GUI framework + tests
+  stm32daq/gui/spectrum_window.py, spectrum_app.py  PySide6 spectrum GUI
+  stm32daq/spectrum_client.py, spectrum_math.py     v8 client/math
+docs/                     spectrum docs (plan, roadmap, protocol, ADC, pinout, boards)
+openspec/                 spectrum specs + change archive
+CMakeLists.txt            STM32_Spectrum build definition (links libm for FFT)
 ```
-
-Expected evidence:
-
-- `debug fault`: all three LEDs blink together at ~5 Hz, `FAULT: TEST fault`
-  prints once per second, `status` shows `acq: stopped`. Press RESET to recover.
-- `debug stall 1000`: `status` shows `dropped` of roughly 140 blocks while
-  `produced/consumed` continue and `dma_errors=0`.
-- `debug txskip 2000` while streaming: `status` shows `skip` of roughly 310
-  packets; the host capture reports a ~2010 ms timestamp gap and `invalid=0`.
-- `debug linkdown`: a UDP `START` gets `ERR LINK DOWN`; `debug linkup` restores.
-- `debug sig on` with PA4 wired to A2 and A3: `tools/adc_skew.py` measures the
-  A2/A3 sample-instant skew (measured -1.72, -1.83 and -2.12 µs across runs).
-
-Skew measurement (needs PA4 -> A2 and PA4 -> A3):
-
-```bat
-python tools\adc_skew.py --board 192.168.1.51 --seconds 10
-```
-
-`--mode ramp` (default) expects the DAC triangle; `--mode edges` expects a
-~100 Hz sine or triangle from a generator.
-
-Stream lifecycle test:
-
-```bat
-python tools\stream_lifecycle.py --board 192.168.1.51 --no-replace
-python tools\stream_lifecycle.py --board 192.168.1.51 --expect-refused
-```
-
-For destination replacement, add a second host IP first:
-
-```powershell
-# elevated
-.\scripts\host-ip.ps1 -Ip 192.168.1.107 -PrefixLength 24
-python tools\stream_lifecycle.py --board 192.168.1.51
-.\scripts\host-ip.ps1 -Ip 192.168.1.107 -Remove
-```
-
-## Known pitfalls
-
-- **STLinkUpgrade window** open => probe busy => all SWD tools fail.
-- `interface/stlink.cfg` (HLA) triggers "Infinite eval recursion" in the bundled
-  ST OpenOCD. Use `interface/stlink-dap.cfg` via `openocd.cfg`.
-- CubeMX `load <file>` loads an MCU, not a `.ioc`; use `config load`.
-- CubeMX regeneration without a copied `Core/` and `LWIP/` would lose USER CODE
-  and the MAC override. Always use `cubemx.cmd`.
-- CubeMX owns ADC1/TIM2/DMA2, the PA3/PC0/PC3 analog pins and the initial
-  GPIOE DIO0-DIO15 configuration. Do not add peripheral init, NVIC setup or
-  `TIM2_IRQHandler`/`DMA2_Stream0_IRQHandler` to `App/Src/acq.c`: they are
-  generated into `Core/Src/main.c`, `Core/Src/stm32f7xx_hal_msp.c` and
-  `Core/Src/stm32f7xx_it.c`, and duplicates fail to link. Change acquisition
-  settings or DIO boot state in `DAQBoard.ioc` and regenerate. Runtime DIO
-  direction/pull changes belong in `App/Src/dio.c`; see `docs/ADC_CONFIG.md`
-  and `docs/PINOUT.md`.
-- On STM32F7, `ADC1.ScanConvMode` must be `ADC_SCAN_ENABLE`/`ADC_SCAN_DISABLE`
-  in the `.ioc`. `ENABLE`/`DISABLE` imports once but is rejected on the next
-  load, which aborts code generation with "IP not ready for code generation".
-- `HAL_ETH_Transmit` has a bounded timeout; a stalled link can delay the loop.
-  The ring absorbs short stalls; monitor `drop` and `skip` counters.
-- The host capture reports one initial sequence gap because the first datagram
-  can be lost while ARP resolves. That is expected.
-- **B1 is active-high on PC13**: CubeMX configures PC13 as EXTI rising with
-  **no pull**, and the board has an external pull-down. Do not add an internal
-  pull-up to PC13; it holds the pin high and masks every press. PA0 is the
-  active-high wakeup alternative (pull-down, pressed = high).
-- The board uses `192.168.1.50`; do not run a second DHCP client for that
-  address on the same LAN.
-- **V6-01 conditional data-alignment risk (v0.2.1 known limitation):** the DIO
-  slot index advances on every trigger independently of ADC DMA half
-  acceptance. The existing duplicate-half check does not catch a single ignored
-  `SWSTART` on one or both ADCs, so analog/DIO or ADC1/ADC3 frames can
-  silently misalign without an `ADC sync` fault. Normal 36 MHz bench captures
-  are clean; an acceptance guard and injected-missed-trigger tests are planned
-  for a future change. See `docs/V6_ALIGNMENT_INVESTIGATION.md`.
-- **Serial console RX pacing:** USART3 RX is single-byte interrupt with
-  blocking echo. Very fast unpaced scripted writes at 115200 can drop
-  characters/echo bytes; send at normal terminal pace or pace automated serial
-  commands (~2 ms/char). Tracked as AUD-11; UDP streaming/recording is
-  unaffected.
-- FreeRTOS is intentionally not used yet. LwIP is polled from `App_Loop()`.
-
-## Natural next steps
-
-- Add ADC3 for A3-A5 and extend the packet channel count. (Done: 11 channels,
-  protocol v3, via `add-adc3-channels` and `expand-analog-channels`.)
-- Add a hardware-triggered or timer-DMA acquisition variant and compare jitter.
-- Add TCP/HTTP configuration, SD logging, or a ring-buffer host GUI.
-- Evaluate FreeRTOS for independent acquisition/network priorities.
-- Add calibration (VREFINT-based) and engineering-unit conversion.

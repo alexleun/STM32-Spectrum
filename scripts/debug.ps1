@@ -19,7 +19,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\env.ps1"
 
 $BuildDir = Join-Path $ProjectRoot "build\$Config"
-$elf      = Join-Path $BuildDir 'STM32_DAQ.elf'
+$elf      = Join-Path $BuildDir 'STM32_Spectrum.elf'
 
 if (-not (Test-Path $elf) -and -not $NoBuild) {
     & "$PSScriptRoot\build.ps1" -Config $Config

@@ -18,7 +18,7 @@ HELP_TEXT = """\
 help                      this list
 info                      board identity, rate and channel names
 status                    stream counters and recording state
-rate <hz>                 set trigger rate (10000/5000/2000/1000)
+rate <hz>                 set trigger rate (100000/200000/500000/1000000)
 sync status               clock role, tick, latch epoch and offsets
 sync role <r>             set standalone, master or slave
 sync arm                  pulse SYNC on the master and latch the tick
@@ -82,7 +82,7 @@ class Interpreter:
     def _validated_trigger_config(self, config: TriggerConfig) -> TriggerConfig:
         device = getattr(self.client, "device", None)
         names = tuple(getattr(device, "names", ())) if device is not None else None
-        has_dio = getattr(device, "proto", 0) >= 6 if device is not None else True
+        has_dio = getattr(device, "proto", 0) == 6 if device is not None else True
         return config.validate(names, has_dio=has_dio)
 
     def trigger_arm(
@@ -215,6 +215,9 @@ class Interpreter:
             f"clock    : {getattr(device, 'clock_role', 'standalone')}",
             "channels : " + ", ".join(device.names),
         ]
+        mode = getattr(device, "mode", "")
+        if mode:
+            lines.insert(3, f"mode     : {mode}")
         return "\n".join(lines)
 
     def _status(self) -> str:
@@ -242,8 +245,17 @@ class Interpreter:
         try:
             requested = int(arguments[0])
         except ValueError:
+            device = self.client.device
+            if getattr(device, "proto", 0) == 7:
+                return "ERR rate expects 100000, 200000, 500000 or 1000000"
             return "ERR rate expects 10000, 5000, 2000 or 1000"
-        reply = self.client.set_rate(requested)
+        try:
+            reply = self.client.set_rate(requested)
+        except DaqError as exc:
+            text = str(exc)
+            if text.startswith("ERR rate expects"):
+                return text
+            raise
         self._changed()
         return reply
 

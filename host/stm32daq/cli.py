@@ -20,7 +20,7 @@ from .protocol import RATE_PRESETS
 from .session import Session, SessionError
 from .trigger import TriggerConfig, TriggerEngine, TriggerError
 
-DEFAULT_BOARD = "192.168.1.50"
+DEFAULT_BOARD = "192.168.1.60"
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
@@ -528,6 +528,27 @@ def _load_gui() -> Callable[..., int]:
     return import_module("stm32daq.gui.app").run
 
 
+def cmd_spectrum_gui(args: argparse.Namespace) -> int:
+    try:
+        from importlib import import_module
+
+        runner = import_module("stm32daq.gui.spectrum_app").run
+    except ImportError as exc:
+        print(f"ERR spectrum GUI not installed: {exc}", file=sys.stderr)
+        print('Install it with: python -m pip install -e "host[gui]"', file=sys.stderr)
+        return 2
+    return int(
+        runner(
+            board=args.board,
+            control_port=args.port,
+            data_port=args.data_port,
+            smoke_seconds=args.smoke,
+            auto_connect=not args.no_connect,
+        )
+        or 0
+    )
+
+
 def cmd_view(args: argparse.Namespace) -> int:
     try:
         from importlib import import_module
@@ -632,6 +653,16 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(ui)
     ui.add_argument("--smoke", type=float, default=0.0, help=argparse.SUPPRESS)
     ui.set_defaults(func=cmd_ui)
+
+    spectrum = subparsers.add_parser(
+        "spectrum", help="open the on-board FFT spectrum desktop window"
+    )
+    _add_common(spectrum)
+    spectrum.add_argument(
+        "--no-connect", action="store_true", help="open the window without connecting"
+    )
+    spectrum.add_argument("--smoke", type=float, default=0.0, help=argparse.SUPPRESS)
+    spectrum.set_defaults(func=cmd_spectrum_gui)
 
     view = subparsers.add_parser(
         "view", help="open a capture folder or data file in the viewer window"

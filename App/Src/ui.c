@@ -1,18 +1,23 @@
 /**
  * @file    ui.c
- * @brief   LED state machine, serial dashboard, and line-based CLI.
+ * @brief   LED state machine, serial dashboard, and line-based CLI for
+ *          STM32-Spectrum.
  */
 #include "ui.h"
 
 #include "app.h"
-#include "acq.h"
-#include "clock_sync.h"
-#include "dio.h"
 #include "main.h"
 #include "net_udp.h"
 #include "num_parse.h"
 #include "sig_gen.h"
+#include "spectrum_analysis.h"
 #include "lan8742.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 
 /* PHY object owned by LWIP/Target/ethernetif.c (CubeMX-generated). */
 extern lan8742_Object_t LAN8742;
@@ -30,12 +35,6 @@ static const char *ui_phy_link(void)
     }
 }
 
-#include <ctype.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <strings.h>
-
 #define RX_RING_SIZE        128u
 #define CMD_MAX             64u
 #define STATUS_MS           2000u
@@ -50,8 +49,7 @@ static const char *ui_phy_link(void)
 #define SHORT_PRESS_MAX_MS  1000u
 #define DEBUG_MAX_MS        3600000u
 
-/* B1 is on PC13 (SB173 ON / SB180 OFF). PA0 belongs to the shared clock bus, so
-   it is not polled as a button any more. */
+/* B1 is on PC13 (SB173 ON / SB180 OFF), active-high with external pull-down. */
 #define UI_BTN_PC13_PORT    GPIOC
 #define UI_BTN_PC13_PIN     GPIO_PIN_13
 
@@ -92,16 +90,14 @@ static void ui_leds_off(void)
 
 static bool ui_button_down(void)
 {
-    /* B1 on this board is active-high: CubeMX configures PC13 as EXTI rising
-       with no pull, and the board provides an external pull-down. */
     return (HAL_GPIO_ReadPin(UI_BTN_PC13_PORT, UI_BTN_PC13_PIN) == GPIO_PIN_SET);
 }
 
 static const char *ui_fault_reason(void)
 {
-    if (Acq_HasFault())
+    if (App_HasFault())
     {
-        return Acq_GetFaultReason();
+        return App_GetFaultReason();
     }
     return s_external_fault;
 }
@@ -115,32 +111,26 @@ static void ui_print_help(void)
            NET_DEFAULT_IP, (unsigned)NET_DATA_PORT);
     printf("  stream stop               stop UDP stream\r\n");
     printf("  ui compact|dashboard      select display mode\r\n");
-    printf("  rate <hz>                 set trigger rate (10000/5000/2000/1000)\r\n");
-    printf("  sync [status]             shared clock role, tick and latch\r\n");
-    printf("  sync role <r>             standalone, master or slave\r\n");
-    printf("  sync arm                  emit one SYNC pulse (master only)\r\n");
-    printf("  sync rate <hz>            rate label on a slave\r\n");
+    printf("  rate [<hz>]               report or set rate (100000/200000/500000/1000000)\r\n");
+    printf("  format [raw|spectrum]     report or set data format (v7 raw / v8 spectrum)\r\n");
+    printf("  fft [1024|2048|4096]      report or set on-board FFT size\r\n");
+    printf("  window [hann|blackmanharris|flattop]  report or set FFT window\r\n");
+    printf("  avg [1-64]                report or set exponential averaging\r\n");
+    printf("  fps [1-50]                report or set target spectrum update rate\r\n");
     printf("  reset                     reset visible counters\r\n");
     printf("  debug fault               inject acquisition fault (reset to recover)\r\n");
     printf("  debug stall <ms>          pause acquisition drain (ring overflow test)\r\n");
     printf("  debug txskip <ms>         simulate UDP TX backpressure\r\n");
     printf("  debug linkdown            simulate link down (control path stays up)\r\n");
     printf("  debug linkup              restore simulated link state\r\n");
-    printf("  debug sig on|off          alias for the 122 Hz ramp on PA4\r\n");
+    printf("  debug sig on|off          PA4 122.07 Hz triangle skew preset\r\n");
     printf("  sig [status]              signal generator state\r\n");
     printf("  sig on|off                enable or disable the PA4 output\r\n");
     printf("  sig wave <name>           sine, triangle, ramp, square, saw or dc\r\n");
-    printf("  sig freq <hz>             frequency 1.000-10000.000 Hz\r\n");
+    printf("  sig freq <hz>             frequency 1.000-31250.000 Hz\r\n");
     printf("  sig amp <counts>          peak amplitude 0-2047\r\n");
     printf("  sig offset <counts>       offset 0-4095\r\n");
     printf("  sig reset                 sine 1 kHz, output off\r\n");
-    printf("  dio [status]              DIO0-DIO15 state (PE0-PE15)\r\n");
-    printf("  dio dir <mask>            1=output, 0=input (16-bit hex)\r\n");
-    printf("  dio out <mask>            write the output latch\r\n");
-    printf("  dio set|clr <mask>        set or clear output latch bits\r\n");
-    printf("  dio read                  sample all 16 pin levels\r\n");
-    printf("  dio pull <down|up|none>   input pull mode\r\n");
-    printf("  dio reset                 all inputs, pull-down, latch 0\r\n");
 }
 
 static void ui_print_banner(void)
@@ -149,19 +139,20 @@ static void ui_print_banner(void)
     Net_GetStats(&n);
 
     printf("\r\n============================================================\r\n");
-    printf(" STM32-DAQ  NUCLEO-F746ZG  STM32F746ZGTx\r\n");
-    printf(" Clock 72 MHz | UART 115200 | IP %u.%u.%u.%u\r\n",
+    printf(" STM32-Spectrum  NUCLEO-F746ZG  STM32F746ZGTx\r\n");
+    printf(" Clock 216 MHz | UART 115200 | IP %u.%u.%u.%u\r\n",
            n.board_ip[0], n.board_ip[1], n.board_ip[2], n.board_ip[3]);
-    printf(" ACQ %lu Hz x %u ch (A0-A14,VREF,TEMP) | UDP %u/%u\r\n",
-           (unsigned long)Acq_GetRate(), (unsigned)ACQ_CHANNELS,
+    printf(" ACQ %lu Hz x %u ch (CH0=A0/PA3, CH1=A1/PC0) | UDP %u/%u\r\n",
+           (unsigned long)App_GetRate(), (unsigned)App_GetChannels(),
            (unsigned)NET_CONTROL_PORT, (unsigned)NET_DATA_PORT);
-    printf(" Clock bus CLK=PA0 SYNC=PF14 | role %s\r\n",
-           ClockSync_RoleName(ClockSync_Role()));
+    printf(" Paired blocks %u frames | raw=v7 (%u B) spectrum=v8 | PA4 tone on SIG\r\n",
+           (unsigned)SPEC_BLOCK_FRAMES,
+           (unsigned)(32u + SPEC_BLOCK_FRAMES * SPEC_CHANNELS * 2u));
     printf(" LEDs: LD1 life  LD2 acquisition  LD3 link/stream\r\n");
     printf(" Type 'help' for commands.\r\n");
     printf("============================================================\r\n");
 
-    if (!Acq_IsRunning())
+    if (!App_IsRunning())
     {
         printf("ACQ: not running (%s)\r\n",
                (ui_fault_reason() != NULL) ? ui_fault_reason() : "unknown");
@@ -170,23 +161,30 @@ static void ui_print_banner(void)
 
 static void ui_print_detailed(void)
 {
-    AcqStats a;
+    SpecStats a;
     NetStats n;
-    const AcqBlock *b = App_GetLastBlock();
+    const SpecBlock *sb = App_GetLastSpectrumBlock();
     const uint32_t now = HAL_GetTick();
 
-    Acq_GetStats(&a);
+    Spectrum_GetStats(&a);
     Net_GetStats(&n);
 
     printf("\r\nuptime : %lu.%03lu s\r\n",
            (unsigned long)(now / 1000u), (unsigned long)(now % 1000u));
-    printf("acq    : %s  produced=%lu consumed=%lu dropped=%lu ring=%lu errors=%lu\r\n",
-           Acq_IsRunning() ? "running" : "stopped",
+    printf("acq    : %s  blocks=%lu consumed=%lu dropped=%lu ring=%lu errors=%lu\r\n",
+           App_IsRunning() ? "running" : "stopped",
            (unsigned long)a.produced, (unsigned long)a.consumed,
            (unsigned long)a.dropped, (unsigned long)a.ring_used,
            (unsigned long)a.dma_errors);
-    printf("rate   : %lu Hz (presets 10000/5000/2000/1000)\r\n",
-           (unsigned long)Acq_GetRate());
+    printf("rate   : %lu Hz (CH0=A0/PA3, CH1=A1/PC0)\r\n",
+           (unsigned long)App_GetRate());
+    printf("analysis: format=%s fft=%u window=%s avg=%u fps=%u bins=%u\r\n",
+           SpectrumAnalysis_FormatName(SpectrumAnalysis_Format()),
+           (unsigned)SpectrumAnalysis_FftSize(),
+           SpectrumAnalysis_WindowName(SpectrumAnalysis_Window()),
+           (unsigned)SpectrumAnalysis_Avg(),
+           (unsigned)SpectrumAnalysis_Fps(),
+           (unsigned)SpectrumAnalysis_Bins());
     printf("net    : link=%s stream=%s tx=%lu skip=%lu test_skip=%lu "
            "pbuf_alloc_fail=%lu udp_send_fail=%lu link_unavailable=%lu "
            "dst=%u.%u.%u.%u:%u\r\n",
@@ -200,36 +198,17 @@ static void ui_print_detailed(void)
            (unsigned long)s_btn_press_count,
            (HAL_GPIO_ReadPin(UI_BTN_PC13_PORT, UI_BTN_PC13_PIN) == GPIO_PIN_SET) ? 1 : 0);
     {
-        char sync[160];
-        (void)ClockSync_Execute("status", sync, sizeof(sync));
-        printf("clock  : %s\r\n", sync + 5);
-    }
-    {
         char sig[96];
         (void)SigGen_Status(sig, sizeof(sig));
         printf("sig    : %s\r\n", sig + 4);
     }
+    if (sb != NULL)
     {
-        char dio[96];
-        (void)Dio_Status(dio, sizeof(dio));
-        printf("dio    : %s\r\n", dio + 4);
+        printf("last   : seq=%lu t=%lu ms tick=%lu CH0=%u CH1=%u\r\n",
+               (unsigned long)sb->sequence, (unsigned long)sb->timestamp_ms,
+               (unsigned long)sb->sync_tick,
+               sb->samples[0], sb->samples[1]);
     }
-
-    if (b != NULL)
-    {
-        printf("last   : seq=%lu t=%lu ms  A0=%u A1=%u A2=%u A3=%u A4=%u A5=%u\r\n",
-               (unsigned long)b->sequence, (unsigned long)b->timestamp_ms,
-               b->samples[0], b->samples[1], b->samples[2],
-               b->samples[3], b->samples[4], b->samples[5]);
-        printf("         A6=%u A7=%u A8=%u A9=%u A10=%u A11=%u\r\n",
-               b->samples[6], b->samples[7], b->samples[8],
-               b->samples[9], b->samples[10], b->samples[11]);
-        printf("         A12=%u A13=%u A14=%u\r\n",
-               b->samples[12], b->samples[13], b->samples[14]);
-        printf("         vref=%u temp=%u\r\n",
-               b->samples[ACQ_CH_VREF], b->samples[ACQ_CH_TEMP]);
-    }
-
     if (ui_fault_reason() != NULL)
     {
         printf("fault  : %s\r\n", ui_fault_reason());
@@ -238,41 +217,30 @@ static void ui_print_detailed(void)
 
 static void ui_print_status(void)
 {
-    AcqStats a;
+    SpecStats a;
     NetStats n;
-    const AcqBlock *b = App_GetLastBlock();
+    const SpecBlock *sb = App_GetLastSpectrumBlock();
     const uint32_t now = HAL_GetTick();
     const uint32_t dt = now - s_last_status_ms;
-
-    Acq_GetStats(&a);
-    Net_GetStats(&n);
-
-    const uint32_t frames = (a.produced - s_last_produced) * ACQ_BLOCK_FRAMES;
-    const uint32_t rate = (dt != 0u) ? ((frames * 1000u) / dt) : 0u;
-    const unsigned vref = (b != NULL) ? b->samples[ACQ_CH_VREF] : 0u;
-    const unsigned temp = (b != NULL) ? b->samples[ACQ_CH_TEMP] : 0u;
     char sig[48];
-    char clk[48];
+
+    Spectrum_GetStats(&a);
+    Net_GetStats(&n);
     (void)SigGen_StatusShort(sig, sizeof(sig));
-    if (ClockSync_Role() == CLOCK_ROLE_STANDALONE)
-    {
-        clk[0] = '\0';
-    }
-    else
-    {
-        (void)snprintf(clk, sizeof(clk), " clock=%s tick=%lu",
-                       ClockSync_RoleName(ClockSync_Role()),
-                       (unsigned long)ClockSync_Tick());
-    }
+
+    const uint32_t frames = (a.produced - s_last_produced) * SPEC_BLOCK_FRAMES;
+    const uint32_t rate = (dt != 0u) ? ((frames * 1000u) / dt) : 0u;
+    const unsigned ch0 = (sb != NULL) ? sb->samples[0] : 0u;
+    const unsigned ch1 = (sb != NULL) ? sb->samples[1] : 0u;
 
     if (s_dashboard)
     {
         printf("\033[2J\033[H");
-        printf("STM32-DAQ  NUCLEO-F746ZG                 uptime %lu.%03lu s\r\n",
+        printf("STM32-Spectrum  NUCLEO-F746ZG            uptime %lu.%03lu s\r\n",
                (unsigned long)(now / 1000u), (unsigned long)(now % 1000u));
         printf("------------------------------------------------------------\r\n");
-        printf("ACQ   %5lu Hz   %u ch   blocks %lu   drops %lu   errors %lu\r\n",
-               (unsigned long)rate, (unsigned)ACQ_CHANNELS,
+        printf("SPEC  %6lu Hz   %u ch   blocks %lu   drops %lu   errors %lu\r\n",
+               (unsigned long)rate, (unsigned)SPEC_CHANNELS,
                (unsigned long)a.produced, (unsigned long)a.dropped,
                (unsigned long)a.dma_errors);
         printf("NET   %-4s      %u.%u.%u.%u   stream %-3s  tx %lu   skip %lu\r\n",
@@ -281,23 +249,19 @@ static void ui_print_status(void)
                n.streaming ? "ON" : "OFF",
                (unsigned long)n.tx_packets, (unsigned long)n.skipped);
         printf("LEDs  LD1 life   LD2 acquisition   LD3 link/stream\r\n");
-        if (clk[0] != '\0')
-        {
-            printf("CLK   %s\r\n", clk + 1);
-        }
-        printf("      vref %u  temp %u   %s\r\n", vref, temp, sig);
+        printf("      CH0 %u  CH1 %u   %s\r\n", ch0, ch1, sig);
         printf("> \r\n");
     }
     else
     {
-        printf("[%5lu.%03lu] ACQ %5luHz blk=%lu drop=%lu err=%lu | "
-               "NET %s stream=%s tx=%lu skip=%lu | vref=%u temp=%u phy=%s%s | %s\r\n",
+        printf("[%5lu.%03lu] SPEC %6luHz blk=%lu drop=%lu err=%lu | "
+               "NET %s stream=%s tx=%lu skip=%lu | CH0=%u CH1=%u phy=%s | %s\r\n",
                (unsigned long)(now / 1000u), (unsigned long)(now % 1000u),
                (unsigned long)rate, (unsigned long)a.produced,
                (unsigned long)a.dropped, (unsigned long)a.dma_errors,
                n.link_up ? "up" : "down", n.streaming ? "on" : "off",
                (unsigned long)n.tx_packets, (unsigned long)n.skipped,
-               vref, temp, ui_phy_link(), clk, sig);
+               ch0, ch1, ui_phy_link(), sig);
     }
 
     s_last_status_ms = now;
@@ -339,7 +303,7 @@ static void ui_execute_command(void)
     }
     else if (strcasecmp(cmd, "rate") == 0)
     {
-        printf("OK rate %lu Hz\r\n", (unsigned long)Acq_GetRate());
+        printf("OK rate %lu Hz\r\n", (unsigned long)App_GetRate());
     }
     else if (strncasecmp(cmd, "rate ", 5u) == 0)
     {
@@ -348,31 +312,186 @@ static void ui_execute_command(void)
         char *extra = strtok_r(NULL, " \t", &save);
         uint32_t hz = 0u;
 
-        if (ClockSync_Role() == CLOCK_ROLE_SLAVE)
-        {
-            printf("ERR rate (the master owns the rate; use sync rate)\r\n");
-        }
-        else if (Net_IsStreaming())
+        if (Net_IsStreaming())
         {
             printf("ERR rate busy (stop the stream first)\r\n");
         }
         else if ((arg == NULL) || (extra != NULL) || !Num_ParseU32(arg, &hz) ||
-                 !Acq_SetRate(hz))
+                 !App_SetRate(hz))
         {
-            printf("ERR rate expects 10000, 5000, 2000 or 1000\r\n");
+            printf("ERR rate expects 100000, 200000, 500000 or 1000000\r\n");
         }
         else
         {
-            printf("OK rate %lu Hz\r\n", (unsigned long)Acq_GetRate());
+            printf("OK rate %lu Hz\r\n", (unsigned long)App_GetRate());
         }
     }
     else if (strcasecmp(cmd, "reset") == 0)
     {
-        Acq_ResetStats();
+        App_ResetStats();
         Net_ResetStats();
         s_last_produced = 0u;
         s_last_status_ms = HAL_GetTick();
         printf("OK reset\r\n");
+    }
+    else if ((strcasecmp(cmd, "format") == 0) ||
+             (strncasecmp(cmd, "format ", 7u) == 0))
+    {
+        const char *arg = (cmd[6] == '\0') ? NULL : (cmd + 7);
+        while ((arg != NULL) && ((*arg == ' ') || (*arg == '\t')))
+        {
+            arg++;
+        }
+
+        if ((arg == NULL) || (*arg == '\0'))
+        {
+            printf("OK format %s\r\n",
+                   SpectrumAnalysis_FormatName(SpectrumAnalysis_Format()));
+        }
+        else if (Net_IsStreaming())
+        {
+            printf("ERR format busy (stop the stream first)\r\n");
+        }
+        else if (strcasecmp(arg, "raw") == 0)
+        {
+            (void)SpectrumAnalysis_SetFormat(SA_FORMAT_RAW);
+            printf("OK format raw\r\n");
+        }
+        else if (strcasecmp(arg, "spectrum") == 0)
+        {
+            (void)SpectrumAnalysis_SetFormat(SA_FORMAT_SPECTRUM);
+            printf("OK format spectrum\r\n");
+        }
+        else
+        {
+            printf("ERR format expects raw or spectrum\r\n");
+        }
+    }
+    else if ((strcasecmp(cmd, "fft") == 0) ||
+             (strncasecmp(cmd, "fft ", 4u) == 0))
+    {
+        const char *arg = (cmd[3] == '\0') ? NULL : (cmd + 4);
+        while ((arg != NULL) && ((*arg == ' ') || (*arg == '\t')))
+        {
+            arg++;
+        }
+        uint32_t value = 0u;
+
+        if ((arg == NULL) || (*arg == '\0'))
+        {
+            printf("OK fft %u\r\n", (unsigned)SpectrumAnalysis_FftSize());
+        }
+        else if (Net_IsStreaming())
+        {
+            printf("ERR fft busy (stop the stream first)\r\n");
+        }
+        else if (!Num_ParseU32(arg, &value) ||
+                 ((value != 1024u) && (value != 2048u) && (value != 4096u)))
+        {
+            printf("ERR fft expects 1024, 2048 or 4096\r\n");
+        }
+        else
+        {
+            (void)SpectrumAnalysis_SetFftSize((uint16_t)value);
+            printf("OK fft %u\r\n", (unsigned)value);
+        }
+    }
+    else if ((strcasecmp(cmd, "window") == 0) ||
+             (strncasecmp(cmd, "window ", 7u) == 0))
+    {
+        const char *arg = (cmd[6] == '\0') ? NULL : (cmd + 7);
+        while ((arg != NULL) && ((*arg == ' ') || (*arg == '\t')))
+        {
+            arg++;
+        }
+
+        if ((arg == NULL) || (*arg == '\0'))
+        {
+            printf("OK window %s\r\n",
+                   SpectrumAnalysis_WindowName(SpectrumAnalysis_Window()));
+        }
+        else if (Net_IsStreaming())
+        {
+            printf("ERR window busy (stop the stream first)\r\n");
+        }
+        else if ((strcasecmp(arg, "hann") == 0))
+        {
+            (void)SpectrumAnalysis_SetWindow(SA_WINDOW_HANN);
+            printf("OK window hann\r\n");
+        }
+        else if ((strcasecmp(arg, "blackmanharris") == 0) ||
+                 (strcasecmp(arg, "blackman-harris") == 0) ||
+                 (strcasecmp(arg, "bh") == 0))
+        {
+            (void)SpectrumAnalysis_SetWindow(SA_WINDOW_BLACKMAN_HARRIS);
+            printf("OK window blackmanharris\r\n");
+        }
+        else if ((strcasecmp(arg, "flattop") == 0) ||
+                 (strcasecmp(arg, "flat-top") == 0))
+        {
+            (void)SpectrumAnalysis_SetWindow(SA_WINDOW_FLAT_TOP);
+            printf("OK window flattop\r\n");
+        }
+        else
+        {
+            printf("ERR window expects hann, blackmanharris or flattop\r\n");
+        }
+    }
+    else if ((strcasecmp(cmd, "avg") == 0) ||
+             (strncasecmp(cmd, "avg ", 4u) == 0))
+    {
+        const char *arg = (cmd[3] == '\0') ? NULL : (cmd + 4);
+        while ((arg != NULL) && ((*arg == ' ') || (*arg == '\t')))
+        {
+            arg++;
+        }
+        uint32_t value = 0u;
+
+        if ((arg == NULL) || (*arg == '\0'))
+        {
+            printf("OK avg %u\r\n", (unsigned)SpectrumAnalysis_Avg());
+        }
+        else if (Net_IsStreaming())
+        {
+            printf("ERR avg busy (stop the stream first)\r\n");
+        }
+        else if (!Num_ParseU32(arg, &value) || (value < 1u) || (value > 64u))
+        {
+            printf("ERR avg expects 1-64\r\n");
+        }
+        else
+        {
+            (void)SpectrumAnalysis_SetAvg((uint16_t)value);
+            printf("OK avg %u\r\n", (unsigned)value);
+        }
+    }
+    else if ((strcasecmp(cmd, "fps") == 0) ||
+             (strncasecmp(cmd, "fps ", 4u) == 0))
+    {
+        const char *arg = (cmd[3] == '\0') ? NULL : (cmd + 4);
+        while ((arg != NULL) && ((*arg == ' ') || (*arg == '\t')))
+        {
+            arg++;
+        }
+        uint32_t value = 0u;
+
+        if ((arg == NULL) || (*arg == '\0'))
+        {
+            printf("OK fps %u\r\n", (unsigned)SpectrumAnalysis_Fps());
+        }
+        else if (Net_IsStreaming())
+        {
+            printf("ERR fps busy (stop the stream first)\r\n");
+        }
+        else if (!Num_ParseU32(arg, &value) || (value < 1u) || (value > 50u))
+        {
+            printf("ERR fps expects 1-50\r\n");
+        }
+        else
+        {
+            (void)SpectrumAnalysis_SetFps((uint16_t)value);
+            printf("OK fps %u\r\n", (unsigned)value);
+        }
     }
     else if (strncasecmp(cmd, "ui ", 3u) == 0)
     {
@@ -435,28 +554,12 @@ static void ui_execute_command(void)
             printf("ERR stream expects start or stop\r\n");
         }
     }
-    else if ((strcasecmp(cmd, "sync") == 0) ||
-             (strncasecmp(cmd, "sync ", 5u) == 0))
-    {
-        char reply[200];
-        (void)ClockSync_Execute((cmd[4] == '\0') ? "" : (cmd + 5), reply,
-                                sizeof(reply));
-        printf("%s\r\n", reply);
-    }
     else if ((strcasecmp(cmd, "sig") == 0) ||
              (strncasecmp(cmd, "sig ", 4u) == 0))
     {
         char reply[160];
         (void)SigGen_Execute((cmd[3] == '\0') ? "" : (cmd + 4),
                              reply, sizeof(reply));
-        printf("%s\r\n", reply);
-    }
-    else if ((strcasecmp(cmd, "dio") == 0) ||
-             (strncasecmp(cmd, "dio ", 4u) == 0))
-    {
-        char reply[96];
-        (void)Dio_Execute((cmd[3] == '\0') ? "" : (cmd + 4),
-                          reply, sizeof(reply));
         printf("%s\r\n", reply);
     }
     else if (strncasecmp(cmd, "debug ", 6u) == 0)
@@ -466,7 +569,7 @@ static void ui_execute_command(void)
 
         if ((sub != NULL) && (strcasecmp(sub, "fault") == 0))
         {
-            Acq_TestFault("TEST fault");
+            App_TestFault("TEST fault");
             printf("OK debug fault injected; reset the board to recover\r\n");
         }
         else if ((sub != NULL) &&
@@ -645,7 +748,7 @@ static void ui_process_leds(uint32_t now)
         HAL_GPIO_TogglePin(LD1_GPIO_Port, LD1_Pin);
     }
 
-    if (Acq_IsRunning())
+    if (App_IsRunning())
     {
         if ((uint32_t)(now - s_led2_ms) >= ACQ_LED_MS)
         {
@@ -686,11 +789,8 @@ void UI_Init(UART_HandleTypeDef *huart)
 
     ui_leds_off();
 
-    /* The .ioc configures B1 as PC13 EXTI rising with no pull; the board has
-       an external pull-down, so B1 is active-high. PA0 is the clock input and
-       is owned by clock_sync.c. */
+    /* B1 is active-high on PC13 with external pull-down; no internal pull. */
     gpio.Mode = GPIO_MODE_INPUT;
-
     gpio.Pull = GPIO_NOPULL;
     gpio.Pin = UI_BTN_PC13_PIN;
     HAL_GPIO_Init(UI_BTN_PC13_PORT, &gpio);

@@ -416,9 +416,9 @@ class Simulator:
             try:
                 mhz = int(round(float(argument) * 1000.0))
             except ValueError:
-                return "ERR SIG freq expects 1.000-10000.000 Hz"
-            if not 1000 <= mhz <= 10_000_000:
-                return "ERR SIG freq expects 1.000-10000.000 Hz"
+                return "ERR SIG freq expects 1.000-31250.000 Hz"
+            if not 1000 <= mhz <= 31_250_000:
+                return "ERR SIG freq expects 1.000-31250.000 Hz"
             state.sig_freq_mhz = mhz
         elif command in ("amp", "offset"):
             try:

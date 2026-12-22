@@ -1,3 +1,0 @@
-schema: spec-driven
-created: 2026-12-21
-goal: Show local wall-clock datetime on the trend time axis at sparse tick labels and full date/time in the cursor readout

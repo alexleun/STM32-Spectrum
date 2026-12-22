@@ -25,7 +25,7 @@ extern TIM_HandleTypeDef htim6;
 
 #define SIG_TABLE_MAX       256u
 #define SIG_FREQ_MIN_MHZ    1000u
-#define SIG_FREQ_MAX_MHZ    10000000u
+#define SIG_FREQ_MAX_MHZ    31250000u
 #define SIG_AMP_MAX         2047u
 #define SIG_OFFSET_MAX      4095u
 #define SIG_SINE_SCALE      2047
@@ -409,7 +409,7 @@ static bool sig_parse_freq(const char *text, uint32_t *mhz)
     while ((*p >= '0') && (*p <= '9'))
     {
         whole = (whole * 10u) + (uint32_t)(*p - '0');
-        if (whole > 10000u)
+        if (whole > 31250u)
         {
             return false;
         }
@@ -563,7 +563,7 @@ size_t SigGen_Execute(const char *args, char *reply, size_t len)
         if (!sig_parse_freq(arg, &mhz))
         {
             return (size_t)snprintf(reply, len,
-                                    "ERR SIG freq expects 1.000-10000.000 Hz");
+                                    "ERR SIG freq expects 1.000-31250.000 Hz");
         }
         s_freq_mhz = mhz;
     }

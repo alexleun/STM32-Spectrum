@@ -1,3 +1,0 @@
-schema: spec-driven
-created: 2026-12-18
-goal: Add a persisted View > Show legend toggle and compact legend rendering so operators can hide the channel legend on trend panes and the overlay chart

@@ -1,6 +1,6 @@
 /**
  * @file    net_udp.h
- * @brief   UDP control and sample-streaming interface.
+ * @brief   UDP control and spectrum-streaming interface.
  */
 #ifndef NET_UDP_H
 #define NET_UDP_H
@@ -8,7 +8,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "acq.h"
+#include "spectrum.h"
+#include "spectrum_analysis.h"
 
 #define NET_CONTROL_PORT  5000u
 #define NET_DATA_PORT     5001u
@@ -33,8 +34,11 @@ typedef struct
 /** Bind the UDP control socket. Call after MX_LWIP_Init(). */
 bool Net_Init(void);
 
-/** Send one acquisition block as a data packet, if streaming is active. */
-void Net_SendBlock(const AcqBlock *block);
+/** Send one spectrum block as a v7 data packet, if streaming is active. */
+void Net_SendBlock(const SpecBlock *block);
+
+/** Send one SpectrumFrame as protocol v8 chunk packets, if streaming. */
+void Net_SendSpectrumFrame(const SpectrumFrame *frame);
 
 /** Start streaming to the given IPv4 string and port. NULL/0 use defaults. */
 bool Net_Start(const char *ip, uint16_t port);

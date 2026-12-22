@@ -11,7 +11,7 @@ from ..recorder import CAPTURE_FORMATS
 
 @dataclass
 class AppConfig:
-    board: str = "192.168.1.50"
+    board: str = "192.168.1.60"
     data_port: int = 5001
     operator: str = ""
     capture_root: str = ""

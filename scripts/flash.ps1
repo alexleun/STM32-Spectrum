@@ -23,8 +23,8 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\env.ps1"
 
 $BuildDir = Join-Path $ProjectRoot "build\$Config"
-$elf      = Join-Path $BuildDir 'STM32_DAQ.elf'
-$bin      = Join-Path $BuildDir 'STM32_DAQ.bin'
+$elf      = Join-Path $BuildDir 'STM32_Spectrum.elf'
+$bin      = Join-Path $BuildDir 'STM32_Spectrum.bin'
 
 if ($BoardIp) {
     Write-Host "Rebuilding for board IP $BoardIp ..."
@@ -47,7 +47,7 @@ function Invoke-MbedFlash {
     if (Test-Path $failFile) { Remove-Item $failFile -Force }
 
     Write-Host "Copying $bin to $Drive (MBED drag-and-drop) ..."
-    Copy-Item $bin (Join-Path $driveRoot 'STM32-DAQ.bin') -Force
+    Copy-Item $bin (Join-Path $driveRoot 'STM32-Spectrum.bin') -Force
 
     # The ST-LINK unmounts/remounts the volume while programming.
     Start-Sleep -Seconds 2

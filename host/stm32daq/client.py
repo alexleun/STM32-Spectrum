@@ -70,7 +70,7 @@ BlockCallback = Callable[[SampleBlock], None]
 class DaqClient:
     def __init__(
         self,
-        board: str = "192.168.1.50",
+        board: str = "192.168.1.60",
         *,
         control_port: int = p.CONTROL_PORT,
         data_port: int = p.DATA_PORT,
@@ -327,7 +327,7 @@ class DaqClient:
                 values = p.unpack_frames(payload, header.channels, header.frames)
                 dio = (
                     p.unpack_dio_frames(payload, header.channels, header.frames)
-                    if header.version >= 6
+                    if header.version == 6
                     else None
                 )
             except p.ProtocolError:

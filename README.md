@@ -1,170 +1,110 @@
 # STM32-Spectrum
 
-Bare-metal **17-channel DAQ firmware** for the **NUCLEO-F746ZG**, with 10 kSPS per
-channel, Ethernet/UDP streaming, LED + serial status, a Windows host application,
-and a reproducible AI-assisted development workflow.
+Bare-metal **dual-channel simultaneous-sampling spectrum analyzer firmware** for
+the **NUCLEO-F746ZG** (STM32F746ZGT6, Cortex-M7), with Ethernet/UDP streaming,
+**on-board FFT spectrum analysis** (protocol v8), PA4 test-signal generator,
+serial status/CLI, and a **PySide6 desktop spectrum GUI** for Windows 11 hosts.
 
 ![MCU](https://img.shields.io/badge/MCU-STM32F746ZG-03234B)
 ![Transport](https://img.shields.io/badge/transport-UDP-1f6feb)
 ![Build](https://img.shields.io/badge/build-CMake%20%2B%20Ninja-064f8c)
 ![RTOS](https://img.shields.io/badge/RTOS-bare--metal-2ea44f)
-![Spec](https://img.shields.io/badge/spec-OpenSpec-6f42c1)
 
-**Status:** private startup fork of `STM32-DAQ` for a dual-channel
-simultaneous-sampling spectrum analyzer on NUCLEO-F746ZG. The inherited DAQ
-baseline (v0.2.2) builds and passes its host tests; spectrum acquisition and UI
-work is planned in [docs/SPECTRUM_PLAN.md](docs/SPECTRUM_PLAN.md) and
-[docs/ROADMAP.md](docs/ROADMAP.md).
+**Status:** spectrum-only fork. The inherited 17-channel DAQ path has been
+removed; the board boots directly into the **dual-channel simultaneous spectrum
+path** (ADC1+ADC2, TIM2 TRGO hardware trigger, circular DMA) with selectable
+rates **100 / 200 / 500 kSPS and 1 MSPS per channel** at 216 MHz SYSCLK and an
+on-board windowed FFT analyzer. Raw protocol v7 stays the boot default and
+remains selectable with `FORMAT RAW`; `FORMAT SPECTRUM` switches to chunked
+protocol v8 spectrum frames consumed by the desktop GUI.
 
 ---
 
 ## What it does
 
-- Samples **15 external inputs (A0-A14)** plus **VREFINT and temperature** at 12 bits.
-- **10 kHz trigger** → **10 kSPS per channel**, **170 kSPS aggregate**.
-- Circular DMA on ADC1 and ADC3, paired and merged into **40-frame blocks**, with
-  a 32-block SPSC ring and explicit drop accounting.
-- Streams **250 UDP packets/s** (1472 B each) with sequence, timestamp,
-  CRC-16/CCITT payload protection, a shared-clock `sync_tick` and a synchronous
-  DIO trailer (protocol v6; the host still accepts v4/v5).
-- Aligns boards with a **shared 10 kHz clock bus** (CLK on PA0, SYNC on PF14):
-  master/slave roles, `SYNC ARM`, per-board tick offsets and a `tick` column in
-  captures.
-- **Discovers itself**: `HELLO` returns firmware, rate and one descriptor per
-  channel, so the host does not need a hard-coded layout.
-- **Selects the trigger rate** at run time (`RATE 10000|5000|2000|1000`).
-- Runs **bare-metal LwIP (`NO_SYS=1`)** over the on-board LAN8742A PHY — no
-  FreeRTOS required.
-- Supports a **no-DHCP LAN**: static host IP, per-board static board IP, and a
-  **UID-derived unique MAC** per board.
-- Provides **digital I/O**: one 16-bit port on GPIOE (PE0-PE15 = DIO0-DIO15),
-  per-line direction, output latch, pull mode and pin readback via the `DIO`
-  commands on UDP and the serial console (3.3 V CMOS).
-- Captures all 16 **DIO input bits synchronously on every 10 kHz trigger** and
-  streams them with the analog samples (protocol v6 trailer); the host records a
-  `DIO` CSV column and shows a live Digital inputs dock.
-- Provides **LED status**, a scrolling serial dashboard, and an interactive CLI.
-- Includes deterministic test hooks for fault, ring overflow, TX backpressure,
-  and link-down refusal.
-- Ships a **Windows host application** (PySide6 window + CLI + capture viewer)
-  with live trend, per-channel values, recording to CSV or compact `.daq` +
-  `meta.json`, offline waveform analysis and network diagnostics.
-- Keeps the hardware configuration in CubeMX (`DAQBoard.ioc`) and the
-  architecture/spec decisions in **OpenSpec**.
-
-
-### Spectrum project direction
-
-This private fork starts from the working STM32-DAQ baseline and targets a
-dual-channel spectrum analyzer using two simultaneous ADC channels on the same
-STM32F746 board. The inherited 17-channel 10 kSPS DAQ remains available for
-bring-up and regression tests.
-
-- Inherited Nyquist limit is 5 kHz (10 kSPS); the F746 ADC/multi-mode hardware
-  can target far higher rates with a new simultaneous-capture path.
-- Practical first target: **100-500 kSPS per channel** (50-250 kHz Nyquist),
-  with **1 MSPS per channel** as a stretch target and ~2.4 MSPS/channel as the
-  theoretical ADC ceiling under ideal low-impedance drive.
-- A real spectrum analyzer also needs an AC-coupled/buffered/anti-aliased analog
-  front end; raw NUCLEO pins are 0-3.3 V unipolar with no filter/protection.
-- See [docs/SPECTRUM_PLAN.md](docs/SPECTRUM_PLAN.md) for numbers, architecture
-  and milestones, and [docs/ROADMAP.md](docs/ROADMAP.md) for the task order.
-
+- Samples **two channels simultaneously** on every trigger:
+  - **CH0 = A0 / PA3** (ADC1_IN3, ADC2_IN3)
+  - **CH1 = A1 / PC0** (ADC1_IN10, ADC2_IN10)
+- Uses **ADC1 + ADC2 regular simultaneous mode** at selectable **100 / 200 /
+  500 kSPS or 1 MSPS per channel** (up to 500 kHz Nyquist at 1 MSPS), 12-bit
+  right-aligned, with 216 MHz SYSCLK (72 MHz APB1, 108 MHz APB2, 27 MHz ADC
+  clock via PCLK2/4).
+- Uses the **TIM2 TRGO update hardware trigger** with no TIM2 interrupt and
+  circular 32-bit DMA on `ADC->CDR`.
+- Publishes **256-frame paired blocks** through a 64-block drop-newest SPSC
+  ring with drop and DMA-error accounting.
+- Streams **protocol v7 raw** by default: 32-byte header + 1024-byte interleaved
+  `(CH0, CH1)` payload, CRC-16/CCITT-FALSE, **1056-byte datagram** (~391 to
+  ~3906 pps).
+- **On-board spectrum analyzer** (`FORMAT SPECTRUM`): 1024/2048/4096-point real
+  FFT (default 4096), Hann / Blackman-Harris / flat-top windows, DC removal,
+  exponential linear-amplitude averaging 1-64 (default 4), target 1-50 fps
+  (default 15), dBFS encoding `(dBFS + 120) * 256` clamped to `uint16`.
+- Streams **protocol v8 spectrum chunks**: 32-byte header + 16-byte metadata
+  (`bin_start`, `bin_count`, `total_bins`, `fft_size`, `window`, `avg`,
+  `frame_seq`) + planar CH0/CH1 `uint16` magnitudes, up to 256 bins/chunk
+  (1040-byte payload, 1072-byte datagram; 9 chunks for 4096-point FFT).
+- Provides **HELLO/STATUS/RATE/FORMAT/FFT/WINDOW/AVG/FPS/START/STOP/SIG** on UDP
+  5000 and matching serial console commands on USART3, plus a PA4 test generator
+  (`SIG`, up to 31.25 kHz).
+- **Windows 11 PySide6 desktop GUI** (`daq spectrum`): dual-channel spectrum
+  overlay, dBFS/dBc, linear/log frequency, span, peak/THD and cursor readouts,
+  CH0/CH1 waterfall history, and analyzer/sample-rate controls.
+- Default board IP **`192.168.1.60`** so it can coexist with an STM32-DAQ board
+  at `192.168.1.50`; override at build time with `build.cmd -BoardIp <ip>`.
 
 ---
 
 ## Quick start
 
-### Prerequisites
-
-- Windows PC with **STM32CubeIDE 2.2.0** installed (the scripts use its bundled
-  GCC, CMake, Ninja, OpenOCD, GDB, STM32CubeProgrammer and CubeMX).
-- The **STM32CubeF7 package** installed (CubeIDE/CubeMX can download it). The
-  HAL, CMSIS, BSP and LwIP sources are not redistributed here; the first
-  checkout copies them from your own ST installation.
-- **Python 3** for the host receiver.
-- NUCLEO-F746ZG connected by **CN1** (ST-LINK USB) and Ethernet.
-
-### Build, flash, observe
-
 ```bat
 fetch-deps.cmd
 build.cmd
 flash.cmd
-monitor.cmd -Seconds 10
+monitor.cmd -Port COM6 -Seconds 10
 ```
 
-Expected serial output:
+Expected boot output:
 
 ```text
 ============================================================
- STM32-DAQ  NUCLEO-F746ZG  STM32F746ZGTx
- Clock 72 MHz | UART 115200 | IP 192.168.1.50
- ACQ 10000 Hz x 17 ch (A0-A14,VREF,TEMP) | UDP 5000/5001
- LEDs: LD1 life  LD2 acquisition  LD3 link/stream
- Type 'help' for commands.
-============================================================
-[    2.019] ACQ 10000Hz blk=499 drop=0 err=0 | NET up stream=off tx=0 skip=0 | vref=1493 temp=934 phy=100F
+ STM32-Spectrum  NUCLEO-F746ZG  STM32F746ZGTx
+ Clock 216 MHz | UART 115200 | IP 192.168.1.60
+ ACQ 100000 Hz x 2 ch (CH0=A0/PA3, CH1=A1/PC0) | UDP 5000/5001
+ Paired blocks 256 frames | raw=v7 (1056 B) spectrum=v8 | PA4 tone on SIG
+...
+[    2.019] SPEC  100000Hz blk=781 drop=0 err=0 | NET up stream=off tx=0 skip=0 | CH0=1020 CH1=1008 phy=100F | sig=off
 ```
 
-### Capture the stream
+Capture the stream (default board `.60`; use `--data-port 5002` if local port
+5001 is occupied):
 
-```bat
-python tools\udp_receiver.py --seconds 10
-python tools\udp_receiver.py --seconds 10 --csv capture.csv
+```powershell
+python tools\udp_receiver.py --data-port 5002 --seconds 10
 ```
 
-Expected: ~250 packets/s, 10.00 kSPS per channel, 0 invalid packets.
-A single initial sequence gap is normal (ARP resolution).
+Common-tone simultaneous-sampling proof (wire PA4 to both A0 and A1):
 
-### Host application (Windows)
-
-![Host application](docs/images/host-app.png)
-
-One window for bench and site work: channel list, live trend, numeric values,
-console, recording, and network diagnostics.
-
-```bat
-python -m pip install -e "host[gui]"
-daq ui
+```powershell
+python tools\spectrum_check.py --data-port 5002 --seconds 5
 ```
 
-`Demo` in the toolbar starts a loopback simulator, so the window can be tried and
-recorded without a board. Recordings can be CSV or compact binary `.daq`; open
-either in the offline viewer with `daq view <folder>` or **File -> Open capture
-in viewer...**. See [docs/HOST_APP.md](docs/HOST_APP.md) for the CLI and
-on-site network checklist and [docs/CAPTURE_VIEWER.md](docs/CAPTURE_VIEWER.md)
-for the `.daq` format and viewer.
+Expected: `~391 pps`, `~100 kSPS/ch`, `invalid 0`, correlation near `1.0000`,
+skew near `0 µs`, **PASS**.
 
-### Program your own
+Open the desktop spectrum GUI (Windows 11, PySide6/pyqtgraph; install with
+`python -m pip install -e "host[gui]"`):
 
-The [programming guide](docs/PROGRAMMING_GUIDE.md) shows how to read blocks,
-record sessions, control the board, arm the shared clock, speak the raw UDP
-protocol and extend the firmware. The runnable companion is
-[`examples/quickstart`](examples/quickstart/README.md): it records a short
-session against the built-in simulator (no hardware) or a real board.
-
-```bat
-python examples\quickstart\demo.py
-python examples\quickstart\demo.py --board 192.168.1.50
-python examples\quickstart\raw_udp.py --board 192.168.1.50
+```powershell
+$env:PYTHONPATH = Join-Path $PWD 'host'
+python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002
+# or, after installing the host package: daq spectrum --data-port 5002
 ```
 
-### Isolated LAN without DHCP
-
-The production DAQ LAN may have no DHCP server. Set the host’s wired adapter
-once (Wi-Fi is untouched):
-
-```bat
-host-ip.cmd
-```
-
-This sets the wired NIC to `192.168.1.106/24` (use `host-ip.cmd -Ip
-192.168.1.102` or another free address in `192.168.1.0/24` if `.106` is
-taken). The boards use static addresses `192.168.1.50`, `.51`, ... built with
-`-BoardIp`. Any host address in the same `/24` works; the host application binds
-all interfaces and the board sends samples to the source IP of the GUI's
-`START` command.
+The GUI takes the data-port PID lock, sends `FORMAT SPECTRUM` plus the selected
+FFT/window/averaging/fps/rate, and displays CH0/CH1 spectrum frames. Existing
+raw tools require `FORMAT RAW` (the boot default); the GUI leaves the board in
+`SPECTRUM` format until changed.
 
 ---
 
@@ -174,52 +114,20 @@ all interfaces and the board sends samples to the source IP of the GUI's
 |---|---|
 | Board | NUCLEO-F746ZG (STM32F746ZGT6, LQFP144) |
 | Debug probe | on-board ST-LINK/V2-1 |
+| VCP / console | USART3 115200 8N1 (COM6 on the current board) |
 | Ethernet PHY | LAN8742A, RMII, address 0 |
-| ADC inputs | A0-A14 (see [docs/PINOUT.md](docs/PINOUT.md)) |
-| Digital I/O | GPIOE PE0-PE15 = DIO0-DIO15, 16-bit, 3.3 V CMOS; synchronously sampled in v6 |
-| Internal ADC | VREFINT (IN17), temperature (IN18) |
-| Trigger | TIM2 update, 10 kHz default (selectable 10/5/2/1 kHz) |
+| Spectrum inputs | CH0 = PA3/A0, CH1 = PC0/A1 (both ADC1+ADC2) |
+| Test signal | PA4 = DAC1_OUT1 (`SIG` table/DMA generator, off by default) |
+| Trigger | TIM2 TRGO update, 100 kHz, no update ISR |
+| DMA | DMA2 Stream 0 / Channel 0, circular 32-bit words from `ADC->CDR` |
 | LEDs | LD1 PB0, LD2 PB7, LD3 PB14 (active high) |
-| User button | B1 on PC13, active-high (SB173 ON, SB180 OFF) |
-| Console | USART3, 115200 8N1 → ST-LINK VCP (COM4/COM5) |
-| Board IP | `192.168.1.50` default, per-board via `-BoardIp` |
+| User button | B1 PC13, active-high (no internal pull; external pull-down) |
+| Board IP | `192.168.1.60` default, per-board via `-BoardIp` |
 | Host IP | `192.168.1.106/24` static (wired NIC) |
-| UDP | control `5000`, data `5001` |
+| UDP | control `5000`, data `5001` (or `START <port>`) |
 
-See [docs/PINOUT.md](docs/PINOUT.md) for the full pin map and clock tree.
-The ADC1 and ADC3 rank scans, the TIM2 time base, the DMA2 streams and the
-analog pins are configured in `DAQBoard.ioc` and generated by CubeMX; see
+See [docs/PINOUT.md](docs/PINOUT.md) and
 [docs/ADC_CONFIG.md](docs/ADC_CONFIG.md).
-
----
-
-## Architecture
-
-```text
-TIM2 10 kHz update ISR
-        │
-        ▼
-ADC1 8 ranks ──► DMA2 Stream 0 ─┐
-ADC3 9 ranks ──► DMA2 Stream 1 ─┤
-                                ▼
-             pair + merge into one 17-channel frame
-                                │
-                                ▼
-       32-block SPSC ring (128 ms of margin)
-                                │
-                                ▼
-   App loop ──► 32-byte v6 header + 1440-byte payload ──► UDP
-        │
-        ▼
-LwIP (NO_SYS=1) ──► LAN8742A ──► Ethernet
-```
-
-- Application code lives in [`App/`](App) (`acq`, `acq_ring`, `clock_sync`,
-  `dio`, `net_udp`, `sig_gen`, `ui`, `app`).
-- CubeMX owns `Core/`, `LWIP/` and `DAQBoard.ioc`; `Drivers/` and `Middlewares/`
-  are copied from your ST installation by `fetch-deps.cmd` and are git-ignored.
-- `scripts/` contains build/flash/monitor/debug/probe/CubeMX/host-IP helpers.
-- `tools/` contains the UDP receiver and stream lifecycle test.
 
 ---
 
@@ -228,221 +136,151 @@ LwIP (NO_SYS=1) ──► LAN8742A ──► Ethernet
 Control (UDP 5000):
 
 ```text
-START [<port>] -> stream to the sender's IPv4 address on port 5001, or <port> (1024-65535)
-STOP        -> stop streaming
-STATUS      -> link/stream/tx/skip/channels/rate/clock/tick/fault summary
-HELLO/INFO  -> firmware, rate, clock role and one descriptor per channel
-RATE <hz>   -> 10000 | 5000 | 2000 | 1000 (refused while streaming)
-SYNC ...    -> shared clock: status, role <r>, arm, rate <hz>
-SIG <args>  -> PA4 test waveform: on, off, wave, freq, amp, offset, reset
-DIO <args>  -> 16-bit digital I/O: status, dir, out, set, clr, read, pull, reset
+START [<port>] -> stream to sender on port 5001 or <port> (1024-65535)
+STOP           -> stop streaming
+STATUS         -> link/stream/tx/skip/channels/rate/tick/fault/drop + format/fft/window/avg/fps/bins
+HELLO/INFO     -> firmware, proto (7 raw / 8 spectrum), ch=2, frames=256, rate, board IP, CH0/CH1, analysis config
+RATE <hz>      -> 100000 | 200000 | 500000 | 1000000 (refused while streaming)
+FORMAT [raw|spectrum]      -> select v7 raw or v8 on-board FFT stream (default raw; refused while streaming)
+FFT <1024|2048|4096>       -> analyzer FFT size (default 4096; refused while streaming)
+WINDOW <hann|blackmanharris|flattop>  -> analyzer window (default hann; refused while streaming)
+AVG <1..64>                -> exponential averaging (default 4; refused while streaming)
+FPS <1..50>                -> target spectrum updates/s (default 15; refused while streaming)
+SIG <args>     -> PA4 test waveform: on/off/wave/freq/amp/offset/reset/status
 ```
 
-Data (UDP 5001 by default): one 40-frame block per datagram, little-endian.
-Protocol v6 is a 32-byte header + 1360-byte analog payload + 80-byte DIO
-trailer (40 × `uint16`, one per frame, bit N = DIO<N>/PE<N>), CRC-16/CCITT-FALSE
-over all 1440 payload bytes — **1472 bytes total**, within one Ethernet frame.
-v5 uses 1360 payload bytes (1392 total); v4 uses a 28-byte header without
-`sync_tick` (1388 total).
+Data (UDP 5001 by default) uses one of two formats:
+
+- **v7 raw (default):** one 1056-byte datagram per 256-frame block:
 
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 4 | magic `DAQ1` |
-| 4 | 1 | version (6; v5/v4 legacy) |
-| 5 | 1 | header length (32 for v5/v6; 28 for v4) |
-| 6 | 2 | flags (bit 1 tick valid, bits 2-3 clock role) |
+| 4 | 1 | version `7` |
+| 5 | 1 | header length `32` |
+| 6 | 2 | flags (bit 0 streaming, bit 1 tick valid) |
 | 8 | 4 | sequence |
 | 12 | 4 | timestamp (ms) |
-| 16 | 4 | sample rate |
-| 20 | 2 | channels (17 analog) |
-| 22 | 2 | frames (40) |
-| 24 | 2 | payload bytes (1440 for v6; 1360 for v5/v4) |
-| 26 | 2 | CRC-16 over payload |
-| 28 | 4 | `sync_tick` (v5/v6) |
-| 32 | 1440 | frame-major analog u16 samples (1360) + DIO trailer (80) |
+| 16 | 4 | sample rate (`100000`/`200000`/`500000`/`1000000`) |
+| 20 | 2 | channels (`2`) |
+| 22 | 2 | frames (`256`) |
+| 24 | 2 | payload bytes (`1024`) |
+| 26 | 2 | CRC-16/CCITT-FALSE over payload |
+| 28 | 4 | `sync_tick` (last frame index of the block) |
+| 32 | 1024 | 256 × little-endian `(CH0 u16, CH1 u16)` pairs |
+
+- **v8 spectrum:** chunked frames, up to 1072 bytes per datagram. Header is the
+  same 32-byte layout with version `8`, `frames=total_bins`; the payload starts
+  with 16-byte little-endian metadata `bin_start, bin_count, total_bins,
+  fft_size, window, avg` (`u16`) and `frame_seq` (`u32`), followed by `bin_count`
+  CH0 `uint16` magnitudes and then `bin_count` CH1 magnitudes. Magnitudes are
+  `(dBFS + 120) * 256`, relative to a 2048-count sine. See
+  [docs/UDP_PROTOCOL.md](docs/UDP_PROTOCOL.md) for the full field table.
 
 Full details: [docs/UDP_PROTOCOL.md](docs/UDP_PROTOCOL.md).
 
 ---
 
-## LEDs and CLI
-
-| LED | Meaning |
-|---|---|
-| LD1 | 1 Hz system heartbeat |
-| LD2 | ~2 Hz while acquisition runs |
-| LD3 | off = link down, 1 Hz = link up/no stream, solid = streaming |
-| all | ~5 Hz fault pattern |
-
-B1 short press toggles compact/dashboard; hold ≥ 2 s prints help.
+## Serial console and LEDs
 
 ```text
 help
 status
 stream start [ip] [port]
 stream stop
-rate <hz>                 trigger rate (10000/5000/2000/1000)
 ui compact|dashboard
+rate [<hz>]                  report or set spectrum rate (100000/200000/500000/1000000)
+format [raw|spectrum]        report or set data format (v7 raw / v8 spectrum)
+fft [1024|2048|4096]         report or set on-board FFT size
+window [hann|blackmanharris|flattop]  report or set FFT window
+avg [1-64]                   report or set exponential averaging
+fps [1-50]                   report or set target spectrum update rate
 reset
-debug fault               acquisition fault (reset to recover)
-debug stall <ms>          pause consumer (ring overflow test)
-debug txskip <ms>         simulate TX backpressure
-debug linkdown / linkup   simulate link-down for START refusal
-dio [args]                DIO0-DIO15: status, dir, out, set, clr, read, pull, reset
+sig [args]                   PA4 signal generator: status,on,off,wave,freq,amp,offset,reset
+debug fault                  inject acquisition fault (reset to recover)
+debug stall <ms>             pause drain (ring overflow test)
+debug txskip <ms>            simulate TX backpressure
+debug linkdown / linkup      simulate link-down for START refusal
+debug sig on|off             PA4 122.07 Hz triangle skew preset
 ```
 
-The CLI also exposes a persistent button-press counter in `status`.
+B1 short press toggles compact/dashboard; long press (2 s) prints help.
+
+| LED | Meaning |
+|---|---|
+| LD1 | 1 Hz heartbeat |
+| LD2 | ~2 Hz while acquisition runs |
+| LD3 | off = link down, 1 Hz = link up, solid = streaming |
+| all | ~5 Hz fault pattern |
 
 ---
 
-## Verification
-
-Hardware-verified results on the NUCLEO-F746ZG bench:
+## Verification highlights (bench, NUCLEO-F746ZG)
 
 | Test | Result |
 |---|---|
-| 60 s UDP capture | 14,997 packets, 599,880 frames |
-| Rate | 250.0 pps, 10.00 kSPS/channel, 170.0 kSPS aggregate |
-| Integrity | 0 invalid packets, 0 board drops, 0 DMA errors |
-| 5-minute soak | 74,997 packets, 250.0 pps, 0 invalid |
-| VREFINT | raw 1489–1495 |
-| Ring overflow (`debug stall 1000`) | `dropped=219`, acquisition continued |
-| TX backpressure (`debug txskip 2000`) | TX skip counter rises, host `max ts gap ≈ 2010 ms` |
-| Fault injection (`debug fault`) | all LEDs 5 Hz, `FAULT` once/s, `acq: stopped` |
-| Link loss/recovery | `NET down` → `NET up`, ping/UDP recovered |
-| STOP lifecycle | no packets after the acknowledgement |
-| Discovery | `HELLO` returns 17 descriptors, `RATE 5000` accepted idle and refused while streaming |
-| Inter-converter skew | A3 samples 2.12 µs before A2 (limit 5 µs) |
-
----
-
-## Two-board fleet
-
-The repository supports multiple boards on one LAN with unique IPs and MACs.
-
-| Label | IP | ST-LINK SN | COM | MBED |
-|---|---|---|---|---|
-| DAQ-01 | `192.168.1.50` | `<SN>` | `COM4` | `E:` |
-| DAQ-02 | `192.168.1.51` | `<SN>` | `COM5` | `F:` |
-
-```bat
-build.cmd -BoardIp 192.168.1.51
-flash.cmd -StlinkSn <SN>
-monitor.cmd -Port COM5 -Seconds 10
-python tools\udp_receiver.py --board 192.168.1.51 --seconds 5
-```
-
-MAC addresses are derived from the MCU UID (`02` + 5 UID bytes), so boards do
-not collide on the LAN. See [docs/BOARDS.md](docs/BOARDS.md).
+| 100 kSPS stream (2 s) | 391.3 pps, 100.17 kSPS/ch, 0 invalid, 0 drops |
+| 200 kSPS stream (2 s) | 781.7 pps, 200.12 kSPS/ch, 0 invalid, 0 drops |
+| 500 kSPS stream (2 s) | 1954.0 pps, 500.23 kSPS/ch, 0 invalid, 0 drops |
+| 1 MSPS stream (3 s) | 3907.1 pps, 1000.22 kSPS/ch, 0 invalid, 0 drops |
+| Integrity | 0 invalid, 0 sequence loss, 0 board drops; CRC valid (RAM table) |
+| Common PA4 tone at 31.25 kHz (A0+A1) | skew ±0.0004 µs across 100/200/500/1000 kSPS, correlation 1.0000, PASS |
+| Ring overflow (`debug stall 1000`) | `acq_drop=360`, acquisition continued |
+| Fault (`debug fault`) | fault reported, LEDs pattern, publishes stopped |
+| Network | board at `192.168.1.60`, ping/HELLO/capture OK |
+| M4 on-board FFT, 100 kSPS, 5 kHz PA4 (4096 Hann, avg 1) | peak bin 205 / 4999.7 Hz, −1.07 dBFS (expected −1.12), CH0=CH1, 0 drops/invalid/lost |
+| M4 on-board FFT, 100 kSPS, 31.25 kHz PA4 (4096 Hann/BH) | 31250.00 Hz, −1.14 dBFS Hann / −1.17 dBFS Blackman-Harris avg 8, CH0=CH1, 0 drops |
+| M4 on-board FFT, 1 MSPS, 31.25 kHz PA4 (4096 Hann, 1024 flat-top) | 31250.00 Hz, −1.13 dBFS both, 0 board drops, 0 invalid/lost/dropped frames |
+| M4 update rate | 12.11 fps at 100 kSPS, 14.31 fps at 1 MSPS (4096 Hann, target 15), 12.23 fps at 100 kSPS with 2048 FFT; 0 drops |
+| M4 serial CLI | `format/fft/window/avg/fps` status/report/set + invalid rejection verified on COM6 |
+| M4 GUI live smoke (offscreen PySide6) | connect/config/stream/close OK, lock released, board returns stream=off, 0 drops |
+| Raw v7 regression after M4 flash | 391 pps, 100.07 kSPS/ch, 0 invalid, correlation 1.0000, skew +0.0003 µs, PASS |
+| Host tests | `python -m pytest host\tests` (253 tests, using this fork's `host/`) |
 
 ---
 
 ## Repository layout
 
 ```text
-App/                      application: acquisition, ring, UDP, UI, orchestration
-Core/                     CubeMX startup, clocks, USART3, IRQ, HAL MSP
-Drivers/                  fetched locally: CMSIS, STM32F7 HAL, LAN8742 BSP (ignored)
-LWIP/                     CubeMX LwIP init, ethernetif, lwipopts
-Middlewares/              fetched locally: LwIP 2.1.2 (ignored)
-host/                     Python host application: core, CLI, PySide6 window, viewer, tests
-examples/                 quickstart demo project (simulator or real board)
-cmake/                    ARM GCC toolchain file
-scripts/                  build/flash/monitor/debug/probe/CubeMX/host-IP/fetch-deps
-fetch-deps.cmd            copy ST libraries from the local STM32CubeF7 package
-tools/                    udp_receiver.py, adc_check.py, adc_skew.py, lifecycle
-docs/                     protocol, host app, ADC config, boards, pinout
-openspec/specs/           firmware and host capability specs
-openspec/changes/archive/ completed OpenSpec changes
-AGENTS.md                 detailed AI/engineering rules and pitfalls
-DAQBoard.ioc              CubeMX hardware configuration
-CMakeLists.txt            build definition
-openocd.cfg               OpenOCD board config
+App/                      spectrum firmware application
+  spectrum.c/h            ADC1+ADC2 dual simultaneous acquisition, ring, stats
+  spectrum_analysis.c/h   on-board windowed FFT, averaging, dBFS encoding
+  app.c/h                 orchestration, boot start, drain/analyzer feed loop
+  net_udp.c/h             UDP control plane + v7 raw / v8 spectrum stream
+  ui.c/h                  LEDs, serial dashboard, CLI
+  sig_gen.c/h             PA4 DAC test generator
+Core/, LWIP/              CubeMX-generated clock/startup/USART/LwIP/Ethernet glue
+DAQBoard.ioc              CubeMX hardware source (clock, pins, DAC/TIM6, LwIP)
+Drivers/, Middlewares/    local copies from fetch-deps (git-ignored)
+tools/                    udp_receiver.py, spectrum_check.py
+host/                     Python host core/CLI/GUI framework + tests
+  stm32daq/gui/spectrum_window.py, spectrum_app.py  PySide6 spectrum desktop GUI
+  stm32daq/spectrum_client.py, spectrum_math.py     v8 client/reassembly/math
+openspec/                 spectrum specs and change history
+docs/                     spectrum docs (host docs under docs/host/)
 ```
-
----
 
 ## Documentation
 
-- [Wiki](https://github.com/alexleun/STM32-DAQ-pub/wiki) - structured overview, guides and troubleshooting portal
-- [docs/PROGRAMMING_GUIDE.md](docs/PROGRAMMING_GUIDE.md) - programming guide: host API, raw UDP, shared clock, firmware extension
-- [examples/quickstart](examples/quickstart/README.md) - runnable demo project (simulator or board)
-- [docs/HOST_APP.md](docs/HOST_APP.md) - Windows application, CLI, capture format, on-site network checklist
-- [docs/CAPTURE_VIEWER.md](docs/CAPTURE_VIEWER.md) - `.daq` binary capture format and offline CSV/`.daq` capture viewer
-- [docs/TRIGGER_CAPTURE.md](docs/TRIGGER_CAPTURE.md) - host-side triggered capture (scope mode): trigger rules, GUI/console/CLI, metadata and incomplete handling
-- [docs/NETWORK_TROUBLESHOOTING.md](docs/NETWORK_TROUBLESHOOTING.md) - running from another PC, host IP, firewall and venv Python redirector issue
-- [docs/GUI_PERFORMANCE.md](docs/GUI_PERFORMANCE.md) - GUI waveform benchmark method, before/after matrix and optimizations
-- [docs/ADC_CONFIG.md](docs/ADC_CONFIG.md) - ADC/TIM/DMA configuration in CubeMX, clock safety
-- [docs/ADC_ELECTRICAL_CHECK.md](docs/ADC_ELECTRICAL_CHECK.md) - bench check of the analog inputs with jumpers
-- [docs/UDP_PROTOCOL.md](docs/UDP_PROTOCOL.md) - wire format, discovery and control commands
-- [docs/BOARDS.md](docs/BOARDS.md) - two-board fleet mapping, SN/COM/IP/MAC
-- [docs/PINOUT.md](docs/PINOUT.md) - pin map and clock tree
-- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) - AI-assisted workflow and test hooks
-- [docs/PROGRAMMING_REVIEW.md](docs/PROGRAMMING_REVIEW.md) - 程式結構審查報告（繁體中文）
-- [AGENTS.md](AGENTS.md) - engineering rules and pitfalls
+- [docs/SPECTRUM_PLAN.md](docs/SPECTRUM_PLAN.md) - architecture, ADC limits and milestones
+- [docs/ROADMAP.md](docs/ROADMAP.md) - task order and current status
+- [docs/ADC_CONFIG.md](docs/ADC_CONFIG.md) - spectrum ADC/TIM2/DMA configuration and bench evidence
+- [docs/UDP_PROTOCOL.md](docs/UDP_PROTOCOL.md) - control plane and protocol v7 raw / v8 spectrum
+- [docs/PINOUT.md](docs/PINOUT.md) - board pin map
+- [docs/BOARDS.md](docs/BOARDS.md) - bench board address and coexisting STM32-DAQ board
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) - workflow and test hooks
 
-## AI-assisted / OpenSpec workflow
+The Python host framework (`host/`) is retained as the foundation for the
+upcoming spectrum UI; its tests remain under `host/tests/`.
 
-This repo is also a trial platform for AI-assisted embedded development:
+## Milestones
 
-- **`AGENTS.md`** records hardware facts, ownership of generated files, build
-  commands, test hooks, and known pitfalls.
-- **OpenSpec** tracks capabilities and the implementation plan:
-  - [`openspec/specs/daq-acquisition`](openspec/specs/daq-acquisition/spec.md)
-  - [`openspec/specs/daq-streaming`](openspec/specs/daq-streaming/spec.md)
-  - [`openspec/specs/daq-status-ui`](openspec/specs/daq-status-ui/spec.md)
-- The completed change is archived under
-  [`openspec/changes/archive`](openspec/changes/archive).
-- `cubemx.cmd -DryRun` previews CubeMX regeneration; `cubemx.cmd` regenerates
-  without losing `App/` or USER CODE.
-- `compile_commands.json` is generated for clangd/editor tooling.
-
-The intended loop is: edit `App/` → `build.cmd` → `flash.cmd` →
-`monitor.cmd` / `udp_receiver.py` → `debug.cmd` when needed.
-
----
-
-## Roadmap
-
-This fork's spectrum roadmap (baseline bring-up, dual-channel simultaneous ADC,
-higher sample rates, host FFT UI, analog front end) is in
-[docs/ROADMAP.md](docs/ROADMAP.md). Inherited DAQ items such as database/Parquet
-export and engineering-unit calibration remain available in the roadmap as
-optional future work.
-
-## Limitations
-
-- Acquisition settings must be changed in `DAQBoard.ioc`/CubeMX and regenerated;
-  editing `App/Src/acq.c` no longer changes pins, ranks, DMA or NVIC.
-- SYSCLK is 72 MHz (conservative).
-- A board streams to one destination at a time; the host chooses the UDP data
-  port with `START <port>` (5001 by default).
-- The host application is in beta: capture supports full-rate CSV and compact
-  `.daq` binary logs; the offline viewer applies saved display names/calculations
-  with a Raw counts toggle and is read-only (no database/Parquet export yet).
-- `STATUS` does not report the board's receive-ring drop counter, so a board-side
-  drop is visible only as missing time in a capture.
-
-## Contributing
-
-Bug reports, feature requests and pull requests are welcome. Open an
-[issue](https://github.com/alexleun/STM32-DAQ-pub/issues/new/choose) using the
-bug or feature template, or read [CONTRIBUTING.md](CONTRIBUTING.md) before
-opening a [pull request](https://github.com/alexleun/STM32-DAQ-pub/pulls).
-Please keep probe serial numbers, MAC addresses and personal paths out of
-public reports and diffs. Host changes run the Windows CI automatically.
+1. **M3:** higher spectrum rate presets (200/500 kSPS, stretch 1 MSPS), block/ring/LwIP optimization and benchmarking — done.
+2. **M4:** on-board FFT spectrum engine, compact protocol v8 and Windows 11 PySide6 desktop GUI — in progress/bench verification.
+3. **M5:** analog front end (AC coupling/bias, low-impedance driver, anti-alias filter, protection, calibration).
 
 ## License
 
-Original code in this repository is released under the **MIT License**; see
-[LICENSE](LICENSE).
-
-The STM32 HAL, CMSIS, LwIP and LAN8742 sources are **not redistributed** in this
-repository. `fetch-deps.cmd` copies them from your local STM32CubeF7 package;
-when present, they remain under their own licenses. See
+Original code is released under the MIT License; see [LICENSE](LICENSE).
+ST HAL/CMSIS/LwIP/LAN8742 sources are not redistributed; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-## Acknowledgements
-
-STMicroelectronics for STM32CubeIDE, STM32CubeMX, the STM32CubeF7 firmware
-package, and the LAN8742 BSP; the LwIP project for the TCP/IP stack.

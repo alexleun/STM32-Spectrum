@@ -1,27 +1,25 @@
 /**
  * @file    app.c
- * @brief   Application orchestration for the STM32-DAQ.
+ * @brief   Application orchestration for STM32-Spectrum.
  *
- * main.c (CubeMX) initialises the clocks, GPIO, USART3 and LwIP. This file
- * starts the acquisition engine, the UDP service and the status UI, then
- * runs the cooperative main loop.
+ * main.c (CubeMX) initialises clocks, GPIO, USART3 and LwIP. This file starts
+ * the dual-channel spectrum acquisition, UDP service and status UI, then runs
+ * the cooperative main loop.
  */
 #include "app.h"
 
-#include "acq.h"
-#include "clock_sync.h"
-#include "dio.h"
 #include "lwip.h"
 #include "main.h"
 #include "net_udp.h"
 #include "sig_gen.h"
+#include "spectrum_analysis.h"
 #include "ui.h"
 
 #include <stdio.h>
 
 static UART_HandleTypeDef *s_uart;
-static AcqBlock s_last_block;
-static bool s_have_block;
+static SpecBlock s_last_spec;
+static bool s_have_spec;
 static uint32_t s_test_stall_until;
 
 /* newlib retarget: printf() -> _write() -> __io_putchar() */
@@ -44,23 +42,16 @@ void App_Init(UART_HandleTypeDef *huart)
     /* Unbuffered stdout so log lines appear immediately on the VCP. */
     (void)setvbuf(stdout, NULL, _IONBF, 0);
 
-    /* The role decides the trigger source, so it is applied before the ADC
-       and timer start. */
-    (void)ClockSync_Init();
-
-    /* CubeMX has configured PE0-PE15 as pull-down inputs; sync the DIO shadow
-       and latch to the safe state. */
-    Dio_Init();
-
-    (void)Acq_Init();
+    Spectrum_Init();
+    SpectrumAnalysis_Init();
+    const bool acq_ok = Spectrum_Start();
 
     const bool net_ok = Net_Init();
 
     UI_Init(huart);
 
     /* UI_Init() clears the external-fault slot, so report a network-init
-       failure after it. Acquisition already started above and keeps running;
-       only the network fault state is shown. */
+       failure after it. */
     if (!net_ok)
     {
         UI_SetFault("NET init");
@@ -71,10 +62,10 @@ void App_Init(UART_HandleTypeDef *huart)
         printf("SIG init failed\r\n");
     }
 
-    if (Acq_HasFault())
+    if (!acq_ok || App_HasFault())
     {
         printf("ACQ FAULT: %s\r\n",
-               (Acq_GetFaultReason() != NULL) ? Acq_GetFaultReason() : "unknown");
+               (App_GetFaultReason() != NULL) ? App_GetFaultReason() : "unknown");
     }
 }
 
@@ -83,34 +74,114 @@ void App_Loop(void)
     /* Poll LwIP: receive control packets, run timers, check the PHY link. */
     MX_LWIP_Process();
 
-    /* Drain a few blocks per pass. At 250 blocks/s (40-frame blocks) a single
-       block per iteration lets the ring overflow, so send up to four and let
-       the next pass finish any remainder. */
+    /* Drain up to 16 blocks per pass. Raw mode streams each block as v7;
+       spectrum mode feeds both channels into the on-board analyzer and sends
+       completed spectrum frames as chunked v8 packets. */
     if (!App_TestStalled())
     {
-        for (uint32_t n = 0u; n < 4u; n++)
+        const bool spectrum_fmt =
+            (SpectrumAnalysis_Format() == SA_FORMAT_SPECTRUM);
+        for (uint32_t n = 0u; n < 16u; n++)
         {
-            if (!Acq_PopBlock(&s_last_block))
+            if (!Spectrum_PopBlock(&s_last_spec))
             {
                 break;
             }
-            s_have_block = true;
-            Net_SendBlock(&s_last_block);
+            if (spectrum_fmt)
+            {
+                if (Net_IsStreaming())
+                {
+                    SpectrumAnalysis_FeedBlock(&s_last_spec);
+                }
+            }
+            else
+            {
+                s_have_spec = true;
+                Net_SendBlock(&s_last_spec);
+            }
+        }
+        if (spectrum_fmt)
+        {
+            if (Net_IsStreaming())
+            {
+                /* Advance the incremental analyzer one bounded slice per pass,
+                   then emit a completed spectrum frame (all v8 chunks). */
+                SpectrumAnalysis_Service();
+                const SpectrumFrame *frame = SpectrumAnalysis_GetFrame();
+                if (frame != NULL)
+                {
+                    Net_SendSpectrumFrame(frame);
+                    SpectrumAnalysis_ClearFrame();
+                }
+            }
+            else
+            {
+                SpectrumAnalysis_ResetStream();
+            }
         }
     }
 
-    if (Acq_HasFault())
+    if (App_HasFault())
     {
         SigGen_Stop();
     }
 
-    ClockSync_Loop();
     UI_Loop();
 }
 
-const AcqBlock *App_GetLastBlock(void)
+const SpecBlock *App_GetLastSpectrumBlock(void)
 {
-    return s_have_block ? &s_last_block : NULL;
+    return s_have_spec ? &s_last_spec : NULL;
+}
+
+uint32_t App_GetRate(void)
+{
+    return Spectrum_GetRate();
+}
+
+bool App_SetRate(uint32_t hz)
+{
+    const bool ok = Spectrum_SetRate(hz);
+    if (ok)
+    {
+        SpectrumAnalysis_ResetStream();
+    }
+    return ok;
+}
+
+uint32_t App_GetChannels(void)
+{
+    return SPEC_CHANNELS;
+}
+
+const SpectrumChannelDesc *App_GetChannelDescriptors(void)
+{
+    return Spectrum_ChannelDescriptors();
+}
+
+bool App_IsRunning(void)
+{
+    return Spectrum_IsRunning();
+}
+
+bool App_HasFault(void)
+{
+    return Spectrum_HasFault();
+}
+
+const char *App_GetFaultReason(void)
+{
+    return Spectrum_GetFaultReason();
+}
+
+void App_ResetStats(void)
+{
+    Spectrum_ResetStats();
+}
+
+void App_TestFault(const char *reason)
+{
+    Spectrum_TestFault(reason);
 }
 
 void App_TestStall(uint32_t ms)

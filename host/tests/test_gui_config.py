@@ -69,9 +69,9 @@ def test_missing_config_uses_defaults(tmp_path) -> None:
     path = config_file()
     if path.exists():
         path.unlink()
-    assert load().board == "192.168.1.50"
+    assert load().board == "192.168.1.60"
 
 
 def test_malformed_config_is_ignored() -> None:
     config_file().write_text("{not json", encoding="utf-8")
-    assert load().board == "192.168.1.50"
+    assert load().board == "192.168.1.60"

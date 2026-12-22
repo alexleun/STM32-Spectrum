@@ -50,7 +50,7 @@ class SignalDialog(QDialog):
         self.wave = QComboBox()
         self.wave.addItems(list(WAVES))
         self.freq = QDoubleSpinBox()
-        self.freq.setRange(1.0, 10000.0)
+        self.freq.setRange(1.0, 31250.0)
         self.freq.setDecimals(3)
         self.freq.setSingleStep(1.0)
         self.freq.setSuffix(" Hz")

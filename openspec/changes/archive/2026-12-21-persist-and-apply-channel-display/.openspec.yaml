@@ -1,3 +1,0 @@
-schema: spec-driven
-created: 2026-12-21
-goal: Save effective user channel display names and linear calculations in session metadata and apply them in the offline capture viewer with a raw-counts toggle

@@ -1,11 +1,11 @@
 /**
  * @file    net_udp.c
- * @brief   Raw-API UDP control plane and sample stream.
+ * @brief   Raw-API UDP control plane and spectrum stream.
  *
- * Control: UDP port 5000, ASCII START/STOP/STATUS/HELLO/RATE/SYNC/SIG/DIO,
- *          replies to the sender. Data: 32-byte header + one 40-frame x
- *          17-channel analog block + 40-word DIO trailer (protocol v6, 1472 B),
- *          sent to <sender>:5001.
+ * Control: UDP port 5000, ASCII START/STOP/STATUS/HELLO/RATE/SIG plus analyzer
+ *          config FORMAT/FFT/WINDOW/AVG/FPS, replies to the sender.
+ * Data: raw format = protocol v7, 256-frame paired blocks (1056 B datagram);
+ *       spectrum format = protocol v8, chunked FFT frames (<=1072 B datagram).
  */
 #include "net_udp.h"
 
@@ -15,11 +15,11 @@
 #include <string.h>
 #include <strings.h>
 
-#include "clock_sync.h"
-#include "dio.h"
+#include "app.h"
 #include "main.h"
 #include "num_parse.h"
 #include "sig_gen.h"
+#include "spectrum_analysis.h"
 #include "lwip/ip_addr.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
@@ -40,29 +40,42 @@ typedef struct __attribute__((packed))
     uint16_t frames;
     uint16_t payload_bytes;
     uint16_t crc16;
-    uint32_t sync_tick;     /* v5: trigger count of the block's last frame */
+    uint32_t sync_tick;     /* last frame index of the block */
 } DaqHeader;
 
-_Static_assert(sizeof(DaqHeader) == 32u, "DAQ header must be 32 bytes");
-_Static_assert(offsetof(AcqBlock, dio) == sizeof(((AcqBlock *)0)->samples),
-               "AcqBlock DIO trailer must follow the analog samples");
-_Static_assert(sizeof(DaqHeader) + sizeof(((AcqBlock *)0)->samples) +
-                   sizeof(((AcqBlock *)0)->dio) == 1472u,
-               "DAQ datagram must be exactly one Ethernet frame without IP fragmentation");
+_Static_assert(sizeof(DaqHeader) == 32u, "header must be 32 bytes");
+_Static_assert(sizeof(DaqHeader) + SPEC_BLOCK_SAMPLES * sizeof(uint16_t) == 1056u,
+               "raw spectrum datagram must be 1056 bytes");
 
-#define NET_PROTOCOL_VERSION    6u
-#define NET_FIRMWARE_VERSION    "1.0.0"
+typedef struct __attribute__((packed))
+{
+    uint16_t bin_start;
+    uint16_t bin_count;
+    uint16_t total_bins;
+    uint16_t fft_size;
+    uint16_t window;
+    uint16_t avg;
+    uint32_t frame_seq;
+} SpecChunkHeader;
 
-/* flags: bit 0 = streaming, bit 1 = sync_tick valid, bits 2-3 = clock role. */
+_Static_assert(sizeof(SpecChunkHeader) == 16u, "v8 chunk header must be 16 bytes");
+_Static_assert(sizeof(DaqHeader) + sizeof(SpecChunkHeader) +
+                   SA_CHUNK_BINS * SPEC_CHANNELS * sizeof(uint16_t) <= 1472u,
+               "v8 spectrum chunk must fit one Ethernet frame");
+
+#define NET_PROTOCOL_VERSION_RAW       7u
+#define NET_PROTOCOL_VERSION_SPECTRUM  8u
+#define NET_FIRMWARE_VERSION           "1.2.0"
+
+/* flags: bit 0 = streaming, bit 1 = sync_tick valid. */
 #define NET_FLAG_STREAMING      0x0001u
 #define NET_FLAG_TICK_VALID     0x0002u
-#define NET_FLAG_ROLE_SHIFT     2u
 
-/* HELLO is one datagram: an identity line, one line per channel and CHEND.
-   17 short lines fit comfortably; the builder truncates rather than emitting a
-   partial line. Static so the reply does not sit on the main-loop stack. */
-#define NET_HELLO_MAX           640u
+/* HELLO is one datagram: an identity line, one line per channel and CHEND. */
+#define NET_HELLO_MAX           512u
 static char s_hello[NET_HELLO_MAX];
+static uint8_t s_chunk_payload[sizeof(SpecChunkHeader) +
+                               SA_CHUNK_BINS * SPEC_CHANNELS * sizeof(uint16_t)];
 
 static struct udp_pcb *s_pcb;
 static ip_addr_t s_dest;
@@ -120,30 +133,49 @@ static const uint16_t s_crc16_table[256] = {
     0x6E17, 0x7E36, 0x4E55, 0x5E74, 0x2E93, 0x3EB2, 0x0ED1, 0x1EF0
 };
 
+static uint16_t s_crc16_ram[256];
+static bool s_crc_table_ready;
+
+static void crc16_init(void)
+{
+    if (s_crc_table_ready)
+    {
+        return;
+    }
+    memcpy(s_crc16_ram, s_crc16_table, sizeof(s_crc16_ram));
+    s_crc_table_ready = true;
+}
+
+static inline uint16_t crc_byte(uint16_t crc, uint8_t byte)
+{
+    return (uint16_t)((crc << 8) ^ s_crc16_ram[((crc >> 8) ^ byte) & 0xFFu]);
+}
+
 static uint16_t crc16_ccitt(const uint8_t *data, uint32_t len)
 {
     uint16_t crc = 0xFFFFu;
 
-    for (uint32_t i = 0u; i < len; i++)
+    while (len >= 4u)
     {
-        crc = (uint16_t)((crc << 8) ^ s_crc16_table[((crc >> 8) ^ data[i]) & 0xFFu]);
+        crc = crc_byte(crc, data[0]);
+        crc = crc_byte(crc, data[1]);
+        crc = crc_byte(crc, data[2]);
+        crc = crc_byte(crc, data[3]);
+        data += 4u;
+        len -= 4u;
+    }
+
+    while (len > 0u)
+    {
+        crc = crc_byte(crc, *data++);
+        len--;
     }
     return crc;
 }
 
-/* Token-safe fault name for STATUS; the host watches for sync-clock. */
 static const char *net_fault_name(void)
 {
-    const char *reason;
-
-    if (!Acq_HasFault())
-    {
-        return "none";
-    }
-
-    reason = Acq_GetFaultReason();
-    return ((reason != NULL) && (strcmp(reason, "SYNC CLOCK") == 0)) ? "sync-clock"
-                                                                     : "acq";
+    return App_HasFault() ? "acq" : "none";
 }
 
 static void send_reply(const ip_addr_t *addr, uint16_t port, const char *msg)
@@ -166,19 +198,30 @@ static void send_reply(const ip_addr_t *addr, uint16_t port, const char *msg)
    readable from netcat and needs no parser state on the host. */
 static uint16_t hello_build(void)
 {
-    const AcqChannelDesc *desc = Acq_ChannelDescriptors();
+    const SpectrumChannelDesc *desc = App_GetChannelDescriptors();
+    const unsigned channels = (unsigned)App_GetChannels();
+    const SaFormat fmt = SpectrumAnalysis_Format();
+    const unsigned proto = (fmt == SA_FORMAT_SPECTRUM)
+                               ? NET_PROTOCOL_VERSION_SPECTRUM
+                               : NET_PROTOCOL_VERSION_RAW;
     size_t off;
     int n;
 
     n = snprintf(s_hello, sizeof(s_hello),
-                 "HELLO stm32-daq fw=%s proto=%u ch=%u frames=%u rate=%lu "
-                 "dio=%u board=%s clock=%s up=%lus",
-                 NET_FIRMWARE_VERSION, (unsigned)NET_PROTOCOL_VERSION,
-                 (unsigned)ACQ_CHANNELS, (unsigned)ACQ_BLOCK_FRAMES,
-                 (unsigned long)Acq_GetRate(), (unsigned)ACQ_DIO_BITS,
+                 "HELLO stm32-spectrum fw=%s proto=%u ch=%u frames=%u rate=%lu "
+                 "dio=0 board=%s up=%lus format=%s fft=%u window=%s avg=%u fps=%u "
+                 "bins=%u raw=1 spectrum=1",
+                 NET_FIRMWARE_VERSION, proto,
+                 channels, (unsigned)SPEC_BLOCK_FRAMES,
+                 (unsigned long)App_GetRate(),
                  ip4addr_ntoa(netif_ip4_addr(&gnetif)),
-                 ClockSync_RoleName(ClockSync_Role()),
-                 (unsigned long)(HAL_GetTick() / 1000u));
+                 (unsigned long)(HAL_GetTick() / 1000u),
+                 SpectrumAnalysis_FormatName(fmt),
+                 (unsigned)SpectrumAnalysis_FftSize(),
+                 SpectrumAnalysis_WindowName(SpectrumAnalysis_Window()),
+                 (unsigned)SpectrumAnalysis_Avg(),
+                 (unsigned)SpectrumAnalysis_Fps(),
+                 (unsigned)SpectrumAnalysis_Bins());
     if (n < 0)
     {
         s_hello[0] = '\0';
@@ -190,7 +233,7 @@ static uint16_t hello_build(void)
         off = sizeof(s_hello) - 1u;
     }
 
-    for (uint32_t i = 0u; i < ACQ_CHANNELS; i++)
+    for (uint32_t i = 0u; i < channels; i++)
     {
         if ((sizeof(s_hello) - off) < 12u)
         {
@@ -230,6 +273,7 @@ bool Net_Init(void)
         return true;
     }
 
+    crc16_init();
     s_pcb = udp_new();
     if (s_pcb == NULL)
     {
@@ -301,13 +345,8 @@ void Net_Stop(void)
     s_streaming = false;
 }
 
-void Net_SendBlock(const AcqBlock *block)
+static void net_send_payload(const DaqHeader *header, const void *payload)
 {
-    if (!s_streaming || (block == NULL))
-    {
-        return;
-    }
-
     if (!Net_IsLinkUp())
     {
         s_link_unavailable++;
@@ -321,24 +360,7 @@ void Net_SendBlock(const AcqBlock *block)
         return;
     }
 
-    DaqHeader header;
-    memset(&header, 0, sizeof(header));
-    memcpy(header.magic, "DAQ1", 4u);
-    header.version = NET_PROTOCOL_VERSION;
-    header.header_len = (uint8_t)sizeof(header);
-    header.flags = (uint16_t)(NET_FLAG_STREAMING | NET_FLAG_TICK_VALID |
-                              ((uint16_t)ClockSync_Role() << NET_FLAG_ROLE_SHIFT));
-    header.sequence = s_sequence;
-    header.timestamp_ms = block->timestamp_ms;
-    header.sample_rate_hz = Acq_GetRate();
-    header.channels = ACQ_CHANNELS;
-    header.frames = ACQ_BLOCK_FRAMES;
-    header.payload_bytes = (uint16_t)(sizeof(block->samples) + sizeof(block->dio));
-    header.crc16 = crc16_ccitt((const uint8_t *)block->samples,
-                               (uint32_t)header.payload_bytes);
-    header.sync_tick = block->sync_tick;
-
-    const uint16_t total = (uint16_t)(sizeof(header) + header.payload_bytes);
+    const uint16_t total = (uint16_t)(sizeof(*header) + header->payload_bytes);
     struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, total, PBUF_RAM);
     if (p == NULL)
     {
@@ -347,9 +369,9 @@ void Net_SendBlock(const AcqBlock *block)
         return;
     }
 
-    memcpy(p->payload, &header, sizeof(header));
-    memcpy((uint8_t *)p->payload + sizeof(header), block->samples,
-           header.payload_bytes);
+    memcpy(p->payload, header, sizeof(*header));
+    memcpy((uint8_t *)p->payload + sizeof(*header), payload,
+           header->payload_bytes);
 
     const err_t err = udp_sendto(s_pcb, p, &s_dest, s_dest_port);
     pbuf_free(p);
@@ -363,6 +385,84 @@ void Net_SendBlock(const AcqBlock *block)
     {
         s_udp_send_fail++;
         s_skipped++;
+    }
+}
+
+void Net_SendBlock(const SpecBlock *block)
+{
+    if (!s_streaming || (block == NULL))
+    {
+        return;
+    }
+
+    DaqHeader header;
+    memset(&header, 0, sizeof(header));
+    memcpy(header.magic, "DAQ1", 4u);
+    header.version = NET_PROTOCOL_VERSION_RAW;
+    header.header_len = (uint8_t)sizeof(header);
+    header.flags = (uint16_t)(NET_FLAG_STREAMING | NET_FLAG_TICK_VALID);
+    header.sequence = s_sequence;
+    header.timestamp_ms = block->timestamp_ms;
+    header.sample_rate_hz = App_GetRate();
+    header.channels = SPEC_CHANNELS;
+    header.frames = SPEC_BLOCK_FRAMES;
+    header.payload_bytes = (uint16_t)sizeof(block->samples);
+    header.crc16 = crc16_ccitt((const uint8_t *)block->samples,
+                               (uint32_t)header.payload_bytes);
+    header.sync_tick = block->sync_tick;
+
+    net_send_payload(&header, block->samples);
+}
+
+void Net_SendSpectrumFrame(const SpectrumFrame *frame)
+{
+    if (!s_streaming || (frame == NULL) || (frame->bins == 0u))
+    {
+        return;
+    }
+
+    for (uint32_t start = 0u; start < (uint32_t)frame->bins;
+         start += SA_CHUNK_BINS)
+    {
+        uint32_t count = (uint32_t)frame->bins - start;
+        if (count > SA_CHUNK_BINS)
+        {
+            count = SA_CHUNK_BINS;
+        }
+
+        SpecChunkHeader sh;
+        sh.bin_start = (uint16_t)start;
+        sh.bin_count = (uint16_t)count;
+        sh.total_bins = frame->bins;
+        sh.fft_size = frame->fft_size;
+        sh.window = frame->window;
+        sh.avg = frame->avg;
+        sh.frame_seq = frame->frame_seq;
+
+        const uint16_t ch_bytes = (uint16_t)(count * sizeof(uint16_t));
+        const uint16_t payload_bytes =
+            (uint16_t)(sizeof(sh) + 2u * ch_bytes);
+        memcpy(s_chunk_payload, &sh, sizeof(sh));
+        memcpy(&s_chunk_payload[sizeof(sh)], &frame->mag[0][start], ch_bytes);
+        memcpy(&s_chunk_payload[sizeof(sh) + ch_bytes],
+               &frame->mag[1][start], ch_bytes);
+
+        DaqHeader header;
+        memset(&header, 0, sizeof(header));
+        memcpy(header.magic, "DAQ1", 4u);
+        header.version = NET_PROTOCOL_VERSION_SPECTRUM;
+        header.header_len = (uint8_t)sizeof(header);
+        header.flags = (uint16_t)(NET_FLAG_STREAMING | NET_FLAG_TICK_VALID);
+        header.sequence = s_sequence;
+        header.timestamp_ms = frame->timestamp_ms;
+        header.sample_rate_hz = frame->rate_hz;
+        header.channels = SPEC_CHANNELS;
+        header.frames = frame->bins;
+        header.payload_bytes = payload_bytes;
+        header.crc16 = crc16_ccitt(s_chunk_payload, (uint32_t)payload_bytes);
+        header.sync_tick = frame->sync_tick;
+
+        net_send_payload(&header, s_chunk_payload);
     }
 }
 
@@ -472,12 +572,17 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     }
     else if (strcasecmp(cmd, "STATUS") == 0)
     {
-        char reply[320];
+        SpecStats a;
+        char reply[512];
+        Spectrum_GetStats(&a);
+        const SaFormat fmt = SpectrumAnalysis_Format();
         (void)snprintf(reply, sizeof(reply),
                        "STATUS link=%s stream=%s tx=%lu skip=%lu "
                        "test_skip=%lu pbuf_alloc_fail=%lu udp_send_fail=%lu "
                        "link_unavailable=%lu channels=%u "
-                       "rate=%lu port=%u clock=%s tick=%lu fault=%s",
+                       "rate=%lu port=%u tick=%lu fault=%s "
+                       "acq_drop=%lu acq_err=%lu format=%s fft=%u window=%s "
+                       "avg=%u fps=%u bins=%u",
                        Net_IsLinkUp() ? "up" : "down",
                        Net_IsStreaming() ? "on" : "off",
                        (unsigned long)s_tx_packets,
@@ -486,12 +591,19 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                        (unsigned long)s_pbuf_alloc_fail,
                        (unsigned long)s_udp_send_fail,
                        (unsigned long)s_link_unavailable,
-                       (unsigned)ACQ_CHANNELS,
-                       (unsigned long)Acq_GetRate(),
+                       (unsigned)App_GetChannels(),
+                       (unsigned long)App_GetRate(),
                        (unsigned)s_dest_port,
-                       ClockSync_RoleName(ClockSync_Role()),
-                       (unsigned long)ClockSync_Tick(),
-                       net_fault_name());
+                       (unsigned long)Spectrum_GetFrameTick(),
+                       net_fault_name(),
+                       (unsigned long)a.dropped,
+                       (unsigned long)a.dma_errors,
+                       SpectrumAnalysis_FormatName(fmt),
+                       (unsigned)SpectrumAnalysis_FftSize(),
+                       SpectrumAnalysis_WindowName(SpectrumAnalysis_Window()),
+                       (unsigned)SpectrumAnalysis_Avg(),
+                       (unsigned)SpectrumAnalysis_Fps(),
+                       (unsigned)SpectrumAnalysis_Bins());
         send_reply(addr, port, reply);
     }
     else if ((strcasecmp(cmd, "HELLO") == 0) || (strcasecmp(cmd, "INFO") == 0))
@@ -512,32 +624,195 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         uint32_t hz = 0u;
         const bool valid = Num_ParseU32(p, &hz);
 
-        if (ClockSync_Role() == CLOCK_ROLE_SLAVE)
-        {
-            send_reply(addr, port, "ERR RATE (the master owns the rate)");
-        }
-        else if (s_streaming)
+        if (s_streaming)
         {
             send_reply(addr, port, "ERR RATE BUSY");
         }
-        else if (!valid || !Acq_SetRate(hz))
+        else if (!valid || !App_SetRate(hz))
         {
-            send_reply(addr, port, "ERR RATE (10000, 5000, 2000, 1000)");
+            send_reply(addr, port, "ERR RATE (100000, 200000, 500000, 1000000)");
         }
         else
         {
             char reply[48];
             (void)snprintf(reply, sizeof(reply), "OK RATE %lu",
-                           (unsigned long)Acq_GetRate());
+                           (unsigned long)App_GetRate());
             send_reply(addr, port, reply);
         }
     }
-    else if ((strcasecmp(cmd, "SYNC") == 0) ||
-             (strncasecmp(cmd, "SYNC ", 5u) == 0))
+    else if ((strcasecmp(cmd, "FORMAT") == 0) ||
+             (strncasecmp(cmd, "FORMAT ", 7u) == 0))
     {
-        char reply[200];
-        (void)ClockSync_Execute((cmd[4] == '\0') ? "" : (cmd + 5), reply,
-                                sizeof(reply));
+        char reply[64];
+        if (strcasecmp(cmd, "FORMAT") == 0)
+        {
+            (void)snprintf(reply, sizeof(reply), "OK FORMAT %s",
+                           SpectrumAnalysis_FormatName(SpectrumAnalysis_Format()));
+        }
+        else
+        {
+            const char *arg = cmd + 7;
+            while ((*arg == ' ') || (*arg == '\t'))
+            {
+                arg++;
+            }
+            SaFormat fmt;
+            bool valid = true;
+            if (strcasecmp(arg, "raw") == 0)
+            {
+                fmt = SA_FORMAT_RAW;
+            }
+            else if (strcasecmp(arg, "spectrum") == 0)
+            {
+                fmt = SA_FORMAT_SPECTRUM;
+            }
+            else
+            {
+                fmt = SA_FORMAT_RAW;
+                valid = false;
+            }
+
+            if (!valid)
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR FORMAT (raw|spectrum)");
+            }
+            else if (s_streaming)
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR FORMAT BUSY");
+            }
+            else
+            {
+                (void)SpectrumAnalysis_SetFormat(fmt);
+                (void)snprintf(reply, sizeof(reply), "OK FORMAT %s",
+                               SpectrumAnalysis_FormatName(fmt));
+            }
+        }
+        send_reply(addr, port, reply);
+    }
+    else if (strncasecmp(cmd, "FFT ", 4u) == 0)
+    {
+        const char *arg = cmd + 4;
+        while ((*arg == ' ') || (*arg == '\t'))
+        {
+            arg++;
+        }
+        uint32_t value = 0u;
+        char reply[64];
+        const bool valid = Num_ParseU32(arg, &value) &&
+                           ((value == 1024u) || (value == 2048u) ||
+                            (value == 4096u));
+        if (!valid)
+        {
+            (void)snprintf(reply, sizeof(reply), "ERR FFT (1024|2048|4096)");
+        }
+        else if (s_streaming)
+        {
+            (void)snprintf(reply, sizeof(reply), "ERR FFT BUSY");
+        }
+        else
+        {
+            (void)SpectrumAnalysis_SetFftSize((uint16_t)value);
+            (void)snprintf(reply, sizeof(reply), "OK FFT %u", (unsigned)value);
+        }
+        send_reply(addr, port, reply);
+    }
+    else if (strncasecmp(cmd, "WINDOW ", 7u) == 0)
+    {
+        const char *arg = cmd + 7;
+        while ((*arg == ' ') || (*arg == '\t'))
+        {
+            arg++;
+        }
+        SaWindow win = SA_WINDOW_HANN;
+        bool valid = true;
+        if ((strcasecmp(arg, "hann") == 0))
+        {
+            win = SA_WINDOW_HANN;
+        }
+        else if ((strcasecmp(arg, "blackmanharris") == 0) ||
+                 (strcasecmp(arg, "blackman-harris") == 0) ||
+                 (strcasecmp(arg, "bh") == 0))
+        {
+            win = SA_WINDOW_BLACKMAN_HARRIS;
+        }
+        else if ((strcasecmp(arg, "flattop") == 0) ||
+                 (strcasecmp(arg, "flat-top") == 0))
+        {
+            win = SA_WINDOW_FLAT_TOP;
+        }
+        else
+        {
+            valid = false;
+        }
+
+        char reply[64];
+        if (!valid)
+        {
+            (void)snprintf(reply, sizeof(reply),
+                           "ERR WINDOW (hann|blackmanharris|flattop)");
+        }
+        else if (s_streaming)
+        {
+            (void)snprintf(reply, sizeof(reply), "ERR WINDOW BUSY");
+        }
+        else
+        {
+            (void)SpectrumAnalysis_SetWindow(win);
+            (void)snprintf(reply, sizeof(reply), "OK WINDOW %s",
+                           SpectrumAnalysis_WindowName(win));
+        }
+        send_reply(addr, port, reply);
+    }
+    else if (strncasecmp(cmd, "AVG ", 4u) == 0)
+    {
+        const char *arg = cmd + 4;
+        while ((*arg == ' ') || (*arg == '\t'))
+        {
+            arg++;
+        }
+        uint32_t value = 0u;
+        char reply[64];
+        const bool valid = Num_ParseU32(arg, &value) &&
+                           (value >= 1u) && (value <= 64u);
+        if (!valid)
+        {
+            (void)snprintf(reply, sizeof(reply), "ERR AVG (1-64)");
+        }
+        else if (s_streaming)
+        {
+            (void)snprintf(reply, sizeof(reply), "ERR AVG BUSY");
+        }
+        else
+        {
+            (void)SpectrumAnalysis_SetAvg((uint16_t)value);
+            (void)snprintf(reply, sizeof(reply), "OK AVG %u", (unsigned)value);
+        }
+        send_reply(addr, port, reply);
+    }
+    else if (strncasecmp(cmd, "FPS ", 4u) == 0)
+    {
+        const char *arg = cmd + 4;
+        while ((*arg == ' ') || (*arg == '\t'))
+        {
+            arg++;
+        }
+        uint32_t value = 0u;
+        char reply[64];
+        const bool valid = Num_ParseU32(arg, &value) &&
+                           (value >= 1u) && (value <= 50u);
+        if (!valid)
+        {
+            (void)snprintf(reply, sizeof(reply), "ERR FPS (1-50)");
+        }
+        else if (s_streaming)
+        {
+            (void)snprintf(reply, sizeof(reply), "ERR FPS BUSY");
+        }
+        else
+        {
+            (void)SpectrumAnalysis_SetFps((uint16_t)value);
+            (void)snprintf(reply, sizeof(reply), "OK FPS %u", (unsigned)value);
+        }
         send_reply(addr, port, reply);
     }
     else if ((strcasecmp(cmd, "SIG") == 0) ||
@@ -546,14 +821,6 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         char reply[160];
         (void)SigGen_Execute((cmd[3] == '\0') ? "" : (cmd + 4),
                              reply, sizeof(reply));
-        send_reply(addr, port, reply);
-    }
-    else if ((strcasecmp(cmd, "DIO") == 0) ||
-             (strncasecmp(cmd, "DIO ", 4u) == 0))
-    {
-        char reply[96];
-        (void)Dio_Execute((cmd[3] == '\0') ? "" : (cmd + 4),
-                          reply, sizeof(reply));
         send_reply(addr, port, reply);
     }
     else if (cmd[0] != '\0')
