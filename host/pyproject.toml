@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "stm32daq"
 dynamic = ["version"]
-description = "Host application and tools for the STM32-DAQ Ethernet acquisition board"
+description = "Host tools, protocol library and PySide6 spectrum GUI for the STM32-Spectrum board"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

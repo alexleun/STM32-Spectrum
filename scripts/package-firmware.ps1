@@ -1,15 +1,15 @@
 # Package prebuilt firmware binaries for a GitHub release.
 #
-#   build.cmd -BoardIp 192.168.1.50
+#   build.cmd -BoardIp 192.168.1.60
 #   .\scripts\package-firmware.ps1
 #
 # Output:
-#   dist\STM32-DAQ-firmware-<version>\      (folder)
-#   dist\STM32-DAQ-firmware-<version>.zip   (release asset)
+#   dist\STM32-Spectrum-firmware-<version>\      (folder)
+#   dist\STM32-Spectrum-firmware-<version>.zip   (release asset)
 param(
     [ValidateSet('Debug', 'Release')]
     [string]$Config = 'Debug',
-    [string]$BoardIp = '192.168.1.50'
+    [string]$BoardIp = '192.168.1.60'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +34,7 @@ if (Test-Path $cache) {
     }
 }
 
-$artifacts = @('STM32_DAQ.bin', 'STM32_DAQ.hex', 'STM32_DAQ.elf')
+$artifacts = @('STM32_Spectrum.bin', 'STM32_Spectrum.hex', 'STM32_Spectrum.elf')
 foreach ($name in $artifacts) {
     $path = Join-Path $BuildDir $name
     if (-not (Test-Path $path)) {
@@ -42,10 +42,10 @@ foreach ($name in $artifacts) {
     }
 }
 
-$ReleaseName = if ($BoardIp -eq '192.168.1.50') {
-    "STM32-DAQ-firmware-$Version"
+$ReleaseName = if ($BoardIp -eq '192.168.1.60') {
+    "STM32-Spectrum-firmware-$Version"
 } else {
-    "STM32-DAQ-firmware-$Version-$BoardIp"
+    "STM32-Spectrum-firmware-$Version-$BoardIp"
 }
 $Dist = Join-Path $ProjectRoot 'dist'
 $ReleaseDir = Join-Path $Dist $ReleaseName
@@ -64,34 +64,36 @@ foreach ($name in @('LICENSE', 'THIRD_PARTY_NOTICES.md')) {
 }
 
 $readme = @"
-STM32-DAQ firmware $Version
+STM32-Spectrum firmware $Version
 Board IPv4: $BoardIp
 
 Files
 -----
-STM32_DAQ.bin   raw image for the NOD_F746ZG MBED drag-and-drop drive
-STM32_DAQ.hex   Intel HEX for STM32CubeProgrammer / ST-LINK SWD
-STM32_DAQ.elf   ELF with symbols for OpenOCD/GDB debugging
+STM32_Spectrum.bin   raw image for the NOD_F746ZG MBED drag-and-drop drive
+STM32_Spectrum.hex   Intel HEX for STM32CubeProgrammer / ST-LINK SWD
+STM32_Spectrum.elf   ELF with symbols for OpenOCD/GDB debugging
 SHA256SUMS.txt  checksums of the images
 
 Flash option A - MBED drag-and-drop
 -----------------------------------
 1. Connect the board by USB (CN1). A drive named NOD_F746ZG appears (E:, F:, ...).
-2. Copy STM32_DAQ.bin to the root of that drive.
+2. Copy STM32_Spectrum.bin to the root of that drive.
 3. The board resets automatically; the drive disappears and reappears.
 
 Flash option B - SWD with STM32CubeProgrammer
 ---------------------------------------------
-  STM32_Programmer_CLI -c port=SWD -w STM32_DAQ.hex -v -rst
+  STM32_Programmer_CLI -c port=SWD -w STM32_Spectrum.hex -v -rst
 
 Verify
 ------
 - Set the host wired NIC to 192.168.1.106/24, then ping $BoardIp.
 - Serial console: 115200 8N1 on the ST-LINK COM port; expect the banner and
   status lines every 2 s.
-- UDP control port 5000: sending ``DIO`` returns
-  ``DIO dir=0000 out=0000 in=0000 pull=down``.
-- UDP data port 5001: ~250 packets/s after START in the host app.
+- UDP control port 5000: ``HELLO`` reports ``proto=7`` (raw default) or
+  ``proto=8`` after ``FORMAT SPECTRUM``, with board address $BoardIp and
+  analysis fields.
+- UDP data port 5001 (raw v7 default): ~391 packets/s at 100 kSPS/ch after
+  ``START``; use ``FORMAT SPECTRUM`` for chunked on-board FFT frames (v8).
 
 This image is built for board IPv4 $BoardIp. For another address, build from
 source with: build.cmd -BoardIp <address>
@@ -101,7 +103,7 @@ CMSIS, LAN8742 BSP and LwIP components; see THIRD_PARTY_NOTICES.md.
 "@
 $readme | Set-Content -Path (Join-Path $ReleaseDir 'README.txt') -Encoding ASCII
 
-$lines = foreach ($name in @('STM32_DAQ.bin', 'STM32_DAQ.hex', 'STM32_DAQ.elf')) {
+$lines = foreach ($name in @('STM32_Spectrum.bin', 'STM32_Spectrum.hex', 'STM32_Spectrum.elf')) {
     $hash = (Get-FileHash (Join-Path $ReleaseDir $name) -Algorithm SHA256).Hash.ToLower()
     "$hash  $name"
 }

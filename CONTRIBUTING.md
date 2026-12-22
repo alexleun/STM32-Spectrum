@@ -1,4 +1,4 @@
-# Contributing to STM32-DAQ
+# Contributing to STM32-Spectrum
 
 Bug reports, feature requests and pull requests are welcome. This is a small
 hardware/software project, so clear reproduction steps and bench notes are
@@ -12,7 +12,7 @@ especially valuable.
    firmware version (`HELLO` or `status`), host version (`daq --version`) or
    commit, and steps to reproduce.
 3. For hardware issues, include the board, wiring, commands run, and relevant
-   `monitor.cmd` or `status` output.
+   `monitor.cmd` or serial/UDP `STATUS` output.
 4. Remove probe serial numbers, MAC addresses and personal file paths from
    logs, screenshots and attachments.
 
@@ -30,16 +30,26 @@ scope the change.
    behavior changes. Update the OpenSpec spec/change alongside the code.
 4. Run the checks relevant to your change:
 
-   ```bat
-   python -m pip install -e "host[test]"
-   python -m pytest host\tests
-   build.cmd
-   openspec validate --specs --strict
+   ```powershell
+   $env:PYTHONPATH = Join-Path $PWD 'host'
+   python -m pytest host\tests -q
+   cmd /c "openspec validate --specs --strict"
    ```
 
-   Firmware changes also need a flash and bench observation (`flash.cmd`,
-   `monitor.cmd`, and a UDP capture or relevant test). State clearly in the PR
-   if hardware verification was not possible.
+   Firmware changes also need:
+
+   ```bat
+   build.cmd
+   flash.cmd
+   monitor.cmd -Port COM6 -Seconds 6
+   python tools\spectrum_check.py --data-port 5002 --seconds 5
+   ```
+
+   For on-board FFT changes also verify `FORMAT SPECTRUM` with a PA4 tone
+   (`SIG ...`) at 100 kSPS and 1 MSPS, check 0 board drops, and restore
+   `FORMAT RAW`. State clearly in the PR if hardware verification was not
+   possible.
+
 5. Complete the pull request template, including the verification checklist
    and bench notes.
 
@@ -54,13 +64,16 @@ contributors may need a maintainer to approve workflow runs on their fork.
 - Run `fetch-deps.cmd` once after cloning to copy the ST HAL, CMSIS, BSP and
   LwIP sources from your local STM32CubeF7 package into the git-ignored
   `Drivers/` and `Middlewares/` directories.
-- Build/flash/observe with `build.cmd`, `flash.cmd`, `monitor.cmd` and
-  `python tools\udp_receiver.py --seconds 10`.
+- Build/flash/observe with `build.cmd`, `flash.cmd`, `monitor.cmd`,
+  `python tools\udp_receiver.py --data-port 5002 --seconds 10` and
+  `python tools\spectrum_check.py --data-port 5002 --seconds 5` (raw v7 mode;
+  the tools switch a spectrum-mode board back to raw automatically).
 - Host package: `python -m pip install -e "host[gui,test]"`; headless tests
-  run with `python -m pytest host\tests`; portable build with
-  `python host\packaging\build.py`.
-- New behavior is planned and recorded with OpenSpec: see
-  [`docs/PROGRAMMING_GUIDE.md`](docs/PROGRAMMING_GUIDE.md),
+  run with `$env:PYTHONPATH = Join-Path $PWD 'host';
+  python -m pytest host\tests -q`. The spectrum desktop GUI is launched with
+  `python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002`
+  or `daq spectrum`.
+- New behavior is planned and recorded with OpenSpec: see `AGENTS.md`,
   [`openspec/specs/`](openspec/specs) and the completed changes under
   [`openspec/changes/archive/`](openspec/changes/archive).
 

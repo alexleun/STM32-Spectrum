@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an improvement or a new capability for the DAQ or host app.
+description: Suggest an improvement or a new capability for STM32-Spectrum.
 title: "[Feature]: "
 body:
   - type: markdown
@@ -13,8 +13,8 @@ body:
       label: Component
       options:
         - Firmware / acquisition
-        - Digital I/O / signal generator / clock
-        - Windows host app / CLI
+        - On-board FFT / spectrum stream
+        - Spectrum GUI / host CLI
         - UDP protocol / documentation
         - Build / CubeMX / flashing
         - Other

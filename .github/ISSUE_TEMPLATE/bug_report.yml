@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem with the firmware, host app, CLI or protocol.
+description: Report a problem with the firmware, spectrum stream, host app, CLI or protocol.
 title: "[Bug]: "
 body:
   - type: markdown
@@ -14,7 +14,8 @@ body:
       label: Component
       options:
         - Firmware / acquisition
-        - Windows host app / CLI
+        - On-board FFT / spectrum stream
+        - Spectrum GUI / host CLI
         - UDP protocol / documentation
         - Build / CubeMX / flashing
         - Other
@@ -24,7 +25,7 @@ body:
     id: version
     attributes:
       label: Version or commit
-      description: Firmware version from `HELLO`/`status`, host version from `daq --version`, or the git commit.
+      description: Firmware version from `HELLO`/`STATUS`, host version from `daq --version`, or the git commit.
       placeholder: "e.g. fw=1.0.0, daq 0.1.0, commit 1c5627f"
     validations:
       required: true
@@ -57,7 +58,7 @@ body:
     id: logs
     attributes:
       label: Logs or screenshots
-      description: Relevant `monitor.cmd`/`status` lines, `pytest` output, or screenshots.
+      description: Relevant `monitor.cmd` / `STATUS` lines, `pytest` output, or screenshots.
       render: text
     validations:
       required: false

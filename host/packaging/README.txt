@@ -1,36 +1,33 @@
-STM32-DAQ host application @VERSION@
-================================
+STM32-Spectrum host package @VERSION@
+=====================================
 
-This folder contains:
+This folder contains the retained portable Windows host tools:
 
-  STM32-DAQ.exe         window (channel list, trend, values, console)
-  STM32-DAQ-Viewer.exe  offline CSV/.daq capture viewer
-  daq.exe               command line (info/check/monitor/capture/rate/view)
+  STM32-DAQ.exe         legacy host window
+  STM32-DAQ-Viewer.exe  offline capture viewer
+  daq.exe               command line (info/check/monitor/capture/rate/ui/view/spectrum)
+
+The spectrum desktop GUI (PySide6) is launched from the host source tree:
+
+  python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002
+  # or, after installing host[gui]: daq spectrum --data-port 5002
 
 Quick start
 -----------
 
 1. Connect the board directly with one Ethernet cable.
-2. Set the wired adapter to any free address in 192.168.1.0/24, for example
-   192.168.1.106 / 255.255.255.0 (or 192.168.1.102 / 255.255.255.0).
-3. Run STM32-DAQ.exe, type the board address (default 192.168.1.50), Connect.
-   Use the Rate selector to choose 10000/5000/2000/1000 Hz (stop streaming
-   first). File > Exit (Ctrl+Q) disconnects the board and closes cleanly.
-4. If no data arrives, open Scan > Network check: it shows the firewall command
-   and the adapter state. On Windows venvs the rule must target the base
-   python.exe (the dialog generates the correct path).
+2. Set the wired adapter to a free address in 192.168.1.0/24, for example
+   192.168.1.106 / 255.255.255.0.
+3. The STM32-Spectrum board default address is 192.168.1.60. Raw v7 is the
+   boot default; spectrum analysis is selected with FORMAT SPECTRUM.
+4. Use daq.exe --version and daq.exe info --board 192.168.1.60 to check the
+   CLI and board link. On the legacy window, use the board address field and
+   Connect; File > Exit (Ctrl+Q) disconnects cleanly.
 
-No board at hand? Press "Demo" in the window: a loopback simulator starts.
+No board at hand? The source simulator and GUI tests run without hardware:
 
-Recordings are written to Documents\STM32-DAQ\captures as a folder with
-meta.json, events.log and data.csv (CSV format) or data.daq (compact binary
-format). Keep meta.json with the data file: it carries the channel names, units,
-firmware and time anchor. Open a logged folder offline with STM32-DAQ-Viewer.exe
-or `daq view <folder>`; File > Open capture in viewer... also works from the
-main window.
+  $env:PYTHONPATH = Join-Path $PWD 'host'
+  python -m pytest host\tests -q
 
-The full manual is docs\HOST_APP.md in this folder; network troubleshooting is
-docs\NETWORK_TROUBLESHOOTING.md, GUI performance notes are
-docs\GUI_PERFORMANCE.md, triggered-capture documentation is
-docs\TRIGGER_CAPTURE.md and capture-viewer/.daq documentation is
-docs\CAPTURE_VIEWER.md.
+Documentation lives in the repository rather than in this package: see
+README.md, docs/UDP_PROTOCOL.md, docs/ADC_CONFIG.md and docs/DEVELOPMENT.md.
