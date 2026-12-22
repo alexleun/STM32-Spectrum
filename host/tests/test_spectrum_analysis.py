@@ -8,14 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from stm32daq import protocol as p
-from stm32daq.spectrum_client import (
+from stm32spectrum import protocol as p
+from stm32spectrum.spectrum_client import (
     SpectrumClient,
     SpectrumError,
     SpectrumFrame,
     SpectrumReassembler,
 )
-from stm32daq.spectrum_math import (
+from stm32spectrum.spectrum_math import (
     code_to_db,
     db_to_code,
     decode_bins,
@@ -51,6 +51,33 @@ def spectrum_chunk(
         mag_ch0=ch0,
         mag_ch1=ch1,
         sync_tick=9999,
+    )
+
+
+def phase_chunk(
+    frame_seq: int = 5,
+    bin_start: int = 0,
+    fft_size: int = 4096,
+    sequence: int = 30,
+) -> bytes:
+    total_bins = fft_size // 2 + 1
+    count = min(p.SPECTRUM_PHASE_CHUNK_BINS, total_bins - bin_start)
+    mags0 = [1000 + bin_start + i for i in range(count)]
+    mags1 = [2000 + bin_start + i for i in range(count)]
+    phase = [((bin_start + i) * 7) % 36001 - 18000 for i in range(count)]
+    return p.build_spectrum_packet(
+        sequence=sequence,
+        timestamp_ms=5678,
+        sample_rate_hz=100000,
+        frame_seq=frame_seq,
+        bin_start=bin_start,
+        total_bins=total_bins,
+        fft_size=fft_size,
+        mag_ch0=mags0,
+        mag_ch1=mags1,
+        phase_centideg=phase,
+        version=p.SPECTRUM_PHASE_VERSION,
+        sync_tick=12345,
     )
 
 
@@ -245,6 +272,114 @@ def test_reassembler_collects_out_of_order_chunks() -> None:
     assert reassembler.pending_count == 0
 
 
+def test_v9_golden_fixture_1200_bytes() -> None:
+    raw = (FIXTURES / "v9_packet_1200.bin").read_bytes()
+    assert len(raw) == 1200
+    chunk = p.decode_spectrum_packet(raw)
+    assert chunk.packet_sequence == 30
+    assert chunk.timestamp_ms == 5678
+    assert chunk.frame_seq == 5
+    assert chunk.bin_start == 0
+    assert chunk.bin_count == 192
+    assert chunk.total_bins == 2049
+    assert chunk.fft_size == 4096
+    assert chunk.window == "hann"
+    assert chunk.avg == 1
+    assert chunk.mag_ch0[0] == 1000
+    assert chunk.mag_ch1[0] == 2000
+    assert chunk.phase_centideg is not None
+    assert chunk.phase_centideg[0] == -18000
+    assert chunk.phase_centideg[1] == -17993
+    assert raw == phase_chunk()
+
+
+def test_v9_chunk_round_trip_and_rejections() -> None:
+    raw = phase_chunk()
+    assert len(raw) == 32 + 16 + 6 * p.SPECTRUM_PHASE_CHUNK_BINS == 1200
+    chunk = p.decode_spectrum_packet(raw)
+    assert chunk.packet_sequence == 30
+    assert chunk.frame_seq == 5
+    assert chunk.bin_start == 0
+    assert chunk.bin_count == 192
+    assert chunk.total_bins == 2049
+    assert chunk.fft_size == 4096
+    assert chunk.phase_centideg is not None
+    assert len(chunk.phase_centideg) == 192
+    assert chunk.phase_centideg[0] == -18000
+    assert chunk.phase_centideg[1] == -17993
+    header, _ = p.decode_packet(raw)
+    assert header.version == 9
+    assert header.payload_bytes == 16 + 6 * 192
+
+    with pytest.raises(p.ProtocolError, match="phase values require"):
+        p.build_spectrum_packet(
+            sequence=0,
+            timestamp_ms=0,
+            sample_rate_hz=100000,
+            frame_seq=0,
+            bin_start=0,
+            total_bins=2049,
+            fft_size=4096,
+            mag_ch0=[0] * 10,
+            mag_ch1=[0] * 10,
+            phase_centideg=[0] * 10,
+        )
+    with pytest.raises(p.ProtocolError, match="matching phase"):
+        p.build_spectrum_packet(
+            sequence=0,
+            timestamp_ms=0,
+            sample_rate_hz=100000,
+            frame_seq=0,
+            bin_start=0,
+            total_bins=2049,
+            fft_size=4096,
+            mag_ch0=[0] * 10,
+            mag_ch1=[0] * 10,
+            version=9,
+        )
+    with pytest.raises(p.ProtocolError, match="bin counts mismatch"):
+        p.build_spectrum_packet(
+            sequence=0,
+            timestamp_ms=0,
+            sample_rate_hz=100000,
+            frame_seq=0,
+            bin_start=0,
+            total_bins=2049,
+            fft_size=4096,
+            mag_ch0=[0] * 193,
+            mag_ch1=[0] * 193,
+            phase_centideg=[0] * 193,
+            version=9,
+        )
+    corrupt = bytearray(raw)
+    corrupt[-1] ^= 0x01
+    with pytest.raises(p.ProtocolError, match="crc"):
+        p.decode_spectrum_packet(bytes(corrupt))
+
+
+def test_reassembler_v9_collects_phase_chunks() -> None:
+    reassembler = SpectrumReassembler()
+    starts = list(range(0, 2049, p.SPECTRUM_PHASE_CHUNK_BINS))
+    assert len(starts) == 11
+    packets = [
+        p.decode_spectrum_packet(phase_chunk(frame_seq=5, bin_start=start, sequence=i))
+        for i, start in enumerate(starts)
+    ]
+    frame = None
+    for packet in packets:
+        frame = reassembler.push(packet)
+    assert frame is not None
+    assert frame.frame_seq == 5
+    assert frame.bins == 2049
+    assert frame.phase_centideg is not None
+    assert len(frame.phase_centideg) == 2049
+    assert frame.phase_centideg[0] == -18000
+    assert frame.phase_centideg[1] == -17993
+    assert frame.mag_ch0[0] == 1000
+    assert frame.mag_ch0[2048] == 1000 + 2048
+    assert frame.phase_centideg[2048] == ((2048 * 7) % 36001) - 18000
+
+
 def test_reassembler_discards_incomplete_frame() -> None:
     reassembler = SpectrumReassembler()
     packets = [
@@ -299,10 +434,11 @@ def test_spectrum_math_decode_and_peak_thd() -> None:
 
 
 class FakeSpectrumBoard:
-    """Loopback UDP board implementing the v8 control plane and stream."""
+    """Loopback UDP board implementing the v8/v9 control plane and stream."""
 
-    def __init__(self, data_port: int) -> None:
+    def __init__(self, data_port: int, *, send_phase: bool = False) -> None:
         self.data_port = data_port
+        self.send_phase = send_phase
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.sock.settimeout(0.1)
@@ -321,8 +457,9 @@ class FakeSpectrumBoard:
         self._thread.start()
 
     def _hello(self) -> str:
+        proto = 9 if self.send_phase else 8
         return (
-            f"HELLO stm32-spectrum fw=1.2.0 proto=8 ch=2 frames=256 rate={self.rate} "
+            f"HELLO stm32-spectrum fw=1.3.0 proto={proto} ch=2 frames=256 rate={self.rate} "
             "dio=0 board=127.0.0.1 up=5s format=spectrum "
             f"fft={self.fft_size} window={self.window} avg={self.avg} fps={self.fps} "
             f"bins={self.fft_size // 2 + 1} raw=1 spectrum=1\n"
@@ -400,10 +537,20 @@ class FakeSpectrumBoard:
         while not self._closing.is_set() and self.streaming:
             window_code = {"hann": 0, "blackmanharris": 1, "flattop": 2}[self.window]
             total_bins = self.fft_size // 2 + 1
-            for start in range(0, total_bins, p.SPECTRUM_CHUNK_BINS):
-                count = min(p.SPECTRUM_CHUNK_BINS, total_bins - start)
-                ch0 = [db_to_code(-6.0) if i == 200 else 0 for i in range(count)]
-                ch1 = [db_to_code(-12.0) if i == 200 else 0 for i in range(count)]
+            chunk_bins = (
+                p.SPECTRUM_PHASE_CHUNK_BINS if self.send_phase else p.SPECTRUM_CHUNK_BINS
+            )
+            for start in range(0, total_bins, chunk_bins):
+                count = min(chunk_bins, total_bins - start)
+                ch0 = [0] * count
+                ch1 = [0] * count
+                phase = [0] * count
+                for i in range(count):
+                    abs_bin = start + i
+                    if abs_bin == 200:
+                        ch0[i] = db_to_code(-6.0)
+                        ch1[i] = db_to_code(-12.0)
+                        phase[i] = 9000
                 packet = p.build_spectrum_packet(
                     sequence=sequence,
                     timestamp_ms=int(time.monotonic() * 1000) & 0xFFFFFFFF,
@@ -416,6 +563,8 @@ class FakeSpectrumBoard:
                     avg=self.avg,
                     mag_ch0=ch0,
                     mag_ch1=ch1,
+                    phase_centideg=phase if self.send_phase else None,
+                    version=p.SPECTRUM_PHASE_VERSION if self.send_phase else p.SPECTRUM_ANALYSIS_VERSION,
                 )
                 if self.dest is not None:
                     self.sock.sendto(packet, self.dest)
@@ -503,6 +652,43 @@ def test_spectrum_client_live_loopback() -> None:
         with pytest.raises(SpectrumError, match="BUSY"):
             client.set_fft(2048)
         assert client.stop() == "OK STOP"
+    finally:
+        client.close()
+        board.stop()
+
+
+def test_spectrum_client_v9_loopback_phase() -> None:
+    data_port = free_udp_port()
+    board = FakeSpectrumBoard(data_port, send_phase=True)
+    client = SpectrumClient(
+        "127.0.0.1", control_port=board.control_port, data_port=data_port, timeout=1.0
+    )
+    frames: list[SpectrumFrame] = []
+    try:
+        info = client.connect()
+        assert info.proto == 9
+        client.configure(rate=100000, fft_size=4096, window="hann", avg=1, fps=20)
+        client.subscribe(frames.append)
+        assert client.start().startswith("OK START")
+        board._send_thread = threading.Thread(target=board._send_loop, daemon=True)
+        board._send_thread.start()
+        deadline = time.monotonic() + 3.0
+        while len(frames) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        client.unsubscribe(frames.append)
+        assert len(frames) >= 2
+        frame = frames[-1]
+        assert frame.bins == 2049
+        assert frame.phase_centideg is not None
+        assert len(frame.phase_centideg) == 2049
+        assert frame.phase_centideg[200] == 9000
+        assert frame.mag_ch0[200] == db_to_code(-6.0)
+        assert frame.mag_ch1[200] == db_to_code(-12.0)
+        stats = client.snapshot()
+        assert stats.packets >= 22
+        assert stats.invalid == 0
+        assert stats.lost == 0
+        assert stats.dropped_frames == 0
     finally:
         client.close()
         board.stop()

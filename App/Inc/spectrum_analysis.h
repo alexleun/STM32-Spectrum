@@ -5,8 +5,9 @@
  * Raw mode streams the 256-frame paired blocks as protocol v7. Spectrum mode
  * accumulates simultaneous CH0/CH1 windows, applies a selectable window
  * (Hann / Blackman-Harris / flat-top), removes DC, runs a radix-2 float FFT,
- * normalizes to dBFS, applies exponential linear-amplitude averaging and
- * publishes a SpectrumFrame for chunked protocol v8 transmission.
+ * normalizes to dBFS, applies exponential linear-amplitude averaging, computes
+ * instantaneous CH1-CH0 phase and publishes a SpectrumFrame for chunked
+ * protocol v9 transmission.
  */
 #ifndef SPECTRUM_ANALYSIS_H
 #define SPECTRUM_ANALYSIS_H
@@ -19,6 +20,7 @@
 #define SA_FFT_MAX       4096u
 #define SA_BINS_MAX      (SA_FFT_MAX / 2u + 1u)
 #define SA_CHUNK_BINS    256u
+#define SA_PHASE_CHUNK_BINS 192u
 
 typedef enum
 {
@@ -45,6 +47,7 @@ typedef struct
     uint8_t  avg;
     uint16_t reserved;
     uint16_t mag[SPEC_CHANNELS][SA_BINS_MAX]; /* (dBFS + 120) * 256 */
+    int16_t  phase[SA_BINS_MAX];              /* CH1-CH0 phase, 0.01 deg */
 } SpectrumFrame;
 
 void SpectrumAnalysis_Init(void);

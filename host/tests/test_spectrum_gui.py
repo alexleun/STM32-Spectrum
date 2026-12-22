@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import math
 import time
 
 import numpy as np
 import pytest
+from PySide6.QtWidgets import QPushButton
 
-from stm32daq import protocol as p
-from stm32daq.gui import spectrum_app
-from stm32daq.gui.spectrum_window import SpectrumWindow
-from stm32daq.pidlock import LockError
-from stm32daq.spectrum_client import SpectrumClientStats, SpectrumFrame
-from stm32daq.spectrum_math import db_to_code
+from stm32spectrum import protocol as p
+from stm32spectrum.gui import spectrum_app
+from stm32spectrum.gui.spectrum_window import SpectrumWindow
+from stm32spectrum.pidlock import LockError
+from stm32spectrum.spectrum_client import SpectrumClientStats, SpectrumFrame
+from stm32spectrum.spectrum_math import db_to_code
 
 
 def make_frame(
@@ -22,6 +24,7 @@ def make_frame(
     avg: int = 4,
     ch0_peak_db: float = -6.0,
     ch1_peak_db: float = -12.0,
+    phase_deg: float | None = None,
 ) -> SpectrumFrame:
     bins = fft_size // 2 + 1
     mag0 = [0] * bins
@@ -34,6 +37,11 @@ def make_frame(
     if harm < bins:
         mag0[harm] = db_to_code(ch0_peak_db - 40.0)
         mag1[harm] = db_to_code(ch1_peak_db - 40.0)
+    phase = (
+        tuple([int(round(phase_deg * 100.0))] * bins)
+        if phase_deg is not None
+        else None
+    )
     return SpectrumFrame(
         frame_seq=frame_seq,
         timestamp_ms=1000,
@@ -45,6 +53,7 @@ def make_frame(
         sync_tick=1234,
         mag_ch0=tuple(mag0),
         mag_ch1=tuple(mag1),
+        phase_centideg=phase,
         received_at=time.time(),
     )
 
@@ -185,12 +194,16 @@ def test_display_options_scale_span_log_and_waterfall_channel(
     window.amp_combo.setCurrentText("dBFS")
     qapp.processEvents()
 
-    # Span selection changes the visible x range.
-    index = window.span_combo.findData(50000.0)
-    window.span_combo.setCurrentIndex(index)
+    # Frequency range selection changes visible x range (e.g. 10-50 kHz).
+    window.freq_start_spin.setValue(10.0)
+    window.freq_stop_spin.setValue(50.0)
     qapp.processEvents()
     x_range, _y_range = window.plot.viewRange()
+    assert x_range[0] == pytest.approx(10000.0, rel=0.01)
     assert x_range[1] == pytest.approx(50000.0, rel=0.01)
+    waterfall_range, _ = window.waterfall_plot.viewRange()
+    assert waterfall_range[0] == pytest.approx(10000.0, rel=0.01)
+    assert waterfall_range[1] == pytest.approx(50000.0, rel=0.01)
 
     # Log frequency drops DC bin and toggles PlotItem log mode.
     window.log_check.setChecked(True)
@@ -256,6 +269,365 @@ def test_connect_board_configures_and_starts(
     assert window._streaming is False
     assert "Connection error" in window.status_label.text()
     assert "no reply" in window.status_label.text()
+
+
+def test_magnitude_traces_export_csv_and_screenshot(
+    window: SpectrumWindow, qapp, tmp_path, monkeypatch
+) -> None:
+    window.ingest_frame(make_frame(ch0_peak_db=-6.0, ch1_peak_db=-12.0))
+    window.diff_check.setChecked(True)
+    window.ratio_check.setChecked(True)
+    qapp.processEvents()
+    _x, diff_y = window.diff_curve.getData()
+    _x, ratio_y = window.ratio_curve.getData()
+    assert diff_y[205] == pytest.approx(-6.0, abs=0.02)
+    assert ratio_y[205] == pytest.approx(-6.0, abs=0.02)
+    assert window.diff_curve.isVisible() is True
+    assert window.ratio_curve.isVisible() is True
+
+    text = window.build_export_csv(window._last_frame)
+    assert "# sample_rate_hz=100000" in text
+    assert "# fft_size=4096" in text
+    assert "# window=hann" in text
+    assert "# avg=4" in text
+    assert "# frame_seq=1" in text
+    rows = [line for line in text.splitlines() if not line.startswith("#")]
+    assert rows[0] == (
+        "frequency_hz,ch0_dbfs,ch1_dbfs,ch1_minus_ch0_db,"
+        "ch1_over_ch0_db,phase_deg,max_hold_dbfs,min_hold_dbfs,avg_dbfs"
+    )
+    assert len(rows) == 2050
+    fields = rows[206].split(",")
+    assert float(fields[0]) == pytest.approx(205 * 100000 / 4096, abs=1e-3)
+    assert float(fields[1]) == pytest.approx(-6.0, abs=0.02)
+    assert float(fields[2]) == pytest.approx(-12.0, abs=0.02)
+    assert float(fields[3]) == pytest.approx(-6.0, abs=0.04)
+    assert float(fields[4]) == pytest.approx(-6.0, abs=0.04)
+    assert fields[5] == ""
+    assert float(fields[6]) == pytest.approx(-6.0, abs=0.02)
+    assert float(fields[7]) == pytest.approx(-6.0, abs=0.02)
+    assert float(fields[8]) == pytest.approx(-6.0, abs=0.02)
+
+    csv_path = tmp_path / "frame.csv"
+    window.export_csv(csv_path)
+    assert csv_path.exists() and csv_path.stat().st_size > 0
+    png_path = tmp_path / "spectrum.png"
+    window.save_screenshot(png_path)
+    assert png_path.exists() and png_path.stat().st_size > 0
+
+    from stm32spectrum.gui import spectrum_window as sw
+
+    bad_path = tmp_path / "missing_dir" / "frame.csv"
+    monkeypatch.setattr(
+        sw.QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(bad_path), "")
+    )
+    window._on_export_csv()
+    assert "Export error" in window.status_label.text()
+
+
+def test_legend_toggle(window: SpectrumWindow, qapp) -> None:
+    parent_item = window.legend_item.parentItem()
+    assert window.legend_check.isChecked() is False
+    assert window.legend_item.isVisibleTo(parent_item) is False
+    window.legend_check.setChecked(True)
+    qapp.processEvents()
+    assert window.legend_item.isVisibleTo(parent_item) is True
+    window.legend_check.setChecked(False)
+    qapp.processEvents()
+    assert window.legend_item.isVisibleTo(parent_item) is False
+
+
+def test_default_and_auto_controls(window: SpectrumWindow, qapp) -> None:
+    window._select_combo_data(window.rate_combo, 500000)
+    window._select_combo_data(window.fft_combo, 2048)
+    window._select_combo_data(window.window_combo, "flattop")
+    window.avg_spin.setValue(8)
+    window.fps_spin.setValue(10)
+    window.amp_combo.setCurrentText("dBc")
+    window.log_check.setChecked(True)
+    window.legend_check.setChecked(True)
+    window.freq_start_spin.setValue(10.0)
+    window.freq_stop_spin.setValue(40.0)
+    window.diff_check.setChecked(True)
+    window.max_check.setChecked(True)
+    window.avg_check.setChecked(True)
+    window.avg_frames_spin.setValue(4)
+    window.ingest_frame(make_frame())
+    window.add_marker_at_bin(205)
+
+    window.default_btn.click()
+    assert "Defaults restored" in window.status_label.text()
+    qapp.processEvents()
+    assert window.selected_config() == {
+        "rate": 100000,
+        "fft_size": 4096,
+        "window": "hann",
+        "avg": 4,
+        "fps": 15,
+    }
+    assert window.amp_combo.currentText() == "dBFS"
+    assert window.log_check.isChecked() is False
+    assert window.legend_check.isChecked() is False
+    assert window.cursor_check.isChecked() is True
+    assert window.freq_start_spin.value() == pytest.approx(0.0)
+    assert window.freq_stop_spin.value() == pytest.approx(50.0)
+    assert window.diff_check.isChecked() is False
+    assert window.max_check.isChecked() is False
+    assert window.avg_check.isChecked() is False
+    assert window.avg_frames_spin.value() == 16
+    assert window._markers == []
+    assert window._trace_accumulators[0].frames == 0
+
+    window.ingest_frame(make_frame(ch0_peak_db=-6.0))
+    window.freq_start_spin.setValue(10.0)
+    window.freq_stop_spin.setValue(25.0)
+    window.plot.setYRange(-120, 5, padding=0)
+    window.auto_btn.click()
+    assert "Auto scale" in window.status_label.text()
+    qapp.processEvents()
+    _x_range, y_range = window.plot.viewRange()
+    assert y_range[0] >= -120.0
+    assert y_range[1] <= 5.0
+    assert y_range[0] <= -6.0 <= y_range[1]
+    assert window.freq_start_spin.value() == pytest.approx(0.0)
+    assert window.freq_stop_spin.value() == pytest.approx(50.0)
+
+
+def test_cursor_crosshair_and_view_toggles(window: SpectrumWindow, qapp) -> None:
+    window.ingest_frame(make_frame(ch0_peak_db=-6.0, ch1_peak_db=-12.0))
+    window._update_cursor(205 * 100000 / 4096, view_x=205 * 100000 / 4096)
+    qapp.processEvents()
+    assert "5.005 kHz" in window.cursor_label.text()
+    assert "CH0 -6.00 dBFS" in window.cursor_label.text()
+    assert "CH1 -12.00 dBFS" in window.cursor_label.text()
+    v_parent = window.cursor_vline.parentItem()
+    h_parent = window.cursor_hline.parentItem()
+    assert window.cursor_vline.isVisibleTo(v_parent) is True
+    assert window.cursor_hline.isVisibleTo(h_parent) is True
+
+    window.cursor_check.setChecked(False)
+    qapp.processEvents()
+    assert "Cursor: off" in window.cursor_label.text()
+    assert window.cursor_vline.isVisibleTo(v_parent) is False
+    assert window.cursor_hline.isVisibleTo(h_parent) is False
+    window.cursor_check.setChecked(True)
+    qapp.processEvents()
+
+    # Hiding marker table/waterfall while keeping only the spectrum view must
+    # not break Peak Marker or hide markers on the spectrum.
+    window.show_waterfall_check.setChecked(False)
+    window.show_markers_check.setChecked(False)
+    qapp.processEvents()
+    assert window.plot.isHidden() is False
+    assert window.waterfall_plot.isHidden() is True
+    assert window.marker_table.isHidden() is True
+    window._clear_markers()
+    window.peak_marker_btn.click()
+    qapp.processEvents()
+    assert len(window._markers) == 1
+    line, label = window._marker_graphics[0]
+    assert line.isVisibleTo(line.parentItem()) is True
+    assert label.isVisibleTo(label.parentItem()) is True
+    assert window.marker_table.isHidden() is True
+
+    window.show_spectrum_check.setChecked(False)
+    window.show_waterfall_check.setChecked(True)
+    window.show_markers_check.setChecked(True)
+    qapp.processEvents()
+    assert window.plot.isHidden() is True
+    assert window.waterfall_plot.isHidden() is False
+    assert window.marker_table.isHidden() is False
+    window.show_spectrum_check.setChecked(True)
+    qapp.processEvents()
+    assert window.plot.isHidden() is False
+    assert line.isVisibleTo(line.parentItem()) is True
+
+
+def test_menus_toolbar_frequency_range_and_about(
+    window: SpectrumWindow, qapp, monkeypatch
+) -> None:
+    titles = [action.text().replace("&", "") for action in window.menuBar().actions()]
+    assert titles[:4] == ["File", "Setup", "View", "Help"]
+    toolbar_buttons = window.toolbar.findChildren(QPushButton)
+    for button in (
+        window.connect_btn,
+        window.stop_btn,
+        window.default_btn,
+        window.auto_btn,
+    ):
+        assert button in toolbar_buttons
+    assert not window.control_dock.isHidden()
+
+    window.controls_action.setChecked(False)
+    qapp.processEvents()
+    assert window.control_dock.isHidden() is True
+    window.controls_action.setChecked(True)
+    qapp.processEvents()
+    assert window.control_dock.isHidden() is False
+
+    window.ingest_frame(make_frame())
+    window.freq_start_spin.setValue(10.0)
+    window.freq_stop_spin.setValue(50.0)
+    qapp.processEvents()
+    x_range, _ = window.plot.viewRange()
+    assert x_range[0] == pytest.approx(10000.0, rel=0.01)
+    assert x_range[1] == pytest.approx(50000.0, rel=0.01)
+    window.full_span_btn.click()
+    qapp.processEvents()
+    x_range, _ = window.plot.viewRange()
+    assert x_range[0] == pytest.approx(0.0, abs=1.0)
+    assert x_range[1] == pytest.approx(50000.0, rel=0.01)
+
+    # View menu actions stay synced with checkboxes.
+    window.view_actions["spectrum"].setChecked(False)
+    qapp.processEvents()
+    assert window.show_spectrum_check.isChecked() is False
+    assert window.plot.isHidden() is True
+    window.view_actions["spectrum"].setChecked(True)
+    qapp.processEvents()
+    assert window.plot.isHidden() is False
+
+    from stm32spectrum.gui import spectrum_window as sw
+
+    messages: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        sw.QMessageBox,
+        "about",
+        lambda parent, title, text: messages.append((title, text)),
+    )
+    window.about_action.trigger()
+    assert messages and "STM32-Spectrum" in messages[0][0]
+    assert "STM32-Spectrum" in messages[0][1]
+
+
+def test_waterfall_image_uses_row_major(window: SpectrumWindow, qapp) -> None:
+    window.ingest_frame(make_frame())
+    qapp.processEvents()
+    assert window.waterfall_img.axisOrder == "row-major"
+    assert window.waterfall_img.image.shape == (80, 2049)
+    assert window.waterfall_plot.getAxis("bottom").labelText == "Frequency"
+    assert window.waterfall_plot.getAxis("left").labelText == "History"
+
+
+def test_peak_marker_cycles_to_next_highest_peak(window: SpectrumWindow, qapp) -> None:
+    frame = make_frame()
+    window.ingest_frame(frame)
+    window.peak_marker_btn.click()
+    qapp.processEvents()
+    assert len(window._markers) == 1
+    assert window._markers[0]["bin"] == 205
+    assert float(window.marker_table.item(0, 3).text()) == pytest.approx(-6.0, abs=0.02)
+
+    window.peak_marker_btn.click()
+    qapp.processEvents()
+    assert len(window._markers) == 2
+    # Harmonic at bin 410 (-46 dBFS) is the next-highest local peak.
+    assert window._markers[1]["bin"] == 410
+    assert float(window.marker_table.item(1, 3).text()) == pytest.approx(-46.0, abs=0.1)
+    assert float(window.marker_table.item(1, 5).text()) == pytest.approx(-40.0, abs=0.1)
+
+
+def test_markers_peak_delta_and_clear(window: SpectrumWindow, qapp) -> None:
+    window.ingest_frame(make_frame())
+    window._add_peak_marker()
+    qapp.processEvents()
+    assert len(window._markers) == 1
+    assert window.marker_table.rowCount() == 1
+    assert window.marker_table.item(0, 0).text() == "M1"
+    assert window.marker_table.item(0, 1).text() == "CH0"
+    assert float(window.marker_table.item(0, 3).text()) == pytest.approx(-6.0, abs=0.02)
+    assert window.marker_table.item(0, 4).text() == "--"
+    assert "M1 CH0" in window._marker_graphics[0][1].toPlainText()
+
+    window.trace_channel_combo.setCurrentIndex(1)
+    window.add_marker_at_bin(205)
+    qapp.processEvents()
+    assert window.marker_table.rowCount() == 2
+    assert window.marker_table.item(1, 1).text() == "CH1"
+    assert float(window.marker_table.item(1, 3).text()) == pytest.approx(-12.0, abs=0.02)
+    assert float(window.marker_table.item(1, 4).text()) == pytest.approx(0.0, abs=0.01)
+    assert float(window.marker_table.item(1, 5).text()) == pytest.approx(-6.0, abs=0.04)
+    assert any(
+        line.startswith("# marker M2") and "delta_db=" in line
+        for line in window.build_export_csv(window._last_frame).splitlines()
+    )
+
+    window.add_marker_at_freq(5004.88)
+    assert len(window._markers) == 3
+    window._clear_markers()
+    qapp.processEvents()
+    assert window._markers == []
+    assert window.marker_table.rowCount() == 0
+    assert window._marker_graphics == []
+
+
+def test_max_min_hold_and_average_traces(window: SpectrumWindow, qapp) -> None:
+    window.ingest_frame(make_frame(ch0_peak_db=-6.0))
+    window.ingest_frame(make_frame(frame_seq=2, ch0_peak_db=-12.0))
+    qapp.processEvents()
+    acc = window._trace_accumulators[0]
+    assert acc.frames == 2
+    assert acc.max_hold[205] == pytest.approx(-6.0, abs=0.02)
+    assert acc.min_hold[205] == pytest.approx(-12.0, abs=0.02)
+    expected = 10.0 * math.log10((10 ** (-6.0 / 10) + 10 ** (-12.0 / 10)) / 2.0)
+    assert acc.avg[205] == pytest.approx(expected, abs=0.02)
+
+    window.max_check.setChecked(True)
+    window.min_check.setChecked(True)
+    window.avg_check.setChecked(True)
+    qapp.processEvents()
+    _x, max_y = window.max_curve.getData()
+    _x, min_y = window.min_curve.getData()
+    _x, avg_y = window.avg_curve.getData()
+    assert max_y[205] == pytest.approx(-6.0, abs=0.02)
+    assert min_y[205] == pytest.approx(-12.0, abs=0.02)
+    assert avg_y[205] == pytest.approx(expected, abs=0.02)
+    assert window.max_curve.isVisible()
+    assert window.min_curve.isVisible()
+    assert window.avg_curve.isVisible()
+
+    window.avg_frames_spin.setValue(1)
+    qapp.processEvents()
+    assert window._trace_accumulators[0].avg_frames == 1
+    assert window._trace_accumulators[1].avg_frames == 1
+    window.clear_traces_btn.click()
+    qapp.processEvents()
+    assert window._trace_accumulators[0].frames == 0
+    assert window.max_curve.isVisible() is False
+
+
+def test_phase_plot_cursor_and_v8_hidden(
+    window: SpectrumWindow, qapp, tmp_path
+) -> None:
+    window.ingest_frame(make_frame(phase_deg=90.0))
+    qapp.processEvents()
+    assert window._has_phase is True
+    assert window.phase_plot.isHidden() is False
+    _x, phase_y = window.phase_curve.getData()
+    assert phase_y[205] == pytest.approx(90.0 + 0.0, abs=0.01)
+    assert np.isnan(phase_y[0])
+    assert "+90.00°" in window.peak_label.text()
+    window._update_cursor(205 * 100000 / 4096)
+    assert "+90.00°" in window.cursor_label.text()
+    rows = [
+        line
+        for line in window.build_export_csv(window._last_frame).splitlines()
+        if not line.startswith("#")
+    ]
+    assert rows[206].split(",")[5] == "90.00"
+
+    window.phase_check.setChecked(False)
+    qapp.processEvents()
+    assert window.phase_plot.isHidden() is True
+    window.phase_check.setChecked(True)
+    qapp.processEvents()
+    assert window.phase_plot.isHidden() is False
+
+    window.ingest_frame(make_frame(frame_seq=2))
+    qapp.processEvents()
+    assert window._has_phase is False
+    assert window.phase_plot.isHidden() is True
+    assert "phase" not in window.peak_label.text()
 
 
 def test_status_refresh_and_close_cleanup(

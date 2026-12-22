@@ -18,4 +18,3 @@ captures/
 .vscode/
 host/packaging/version_info.txt
 host/packaging/version_info_cli.txt
-host/packaging/version_info_viewer.txt

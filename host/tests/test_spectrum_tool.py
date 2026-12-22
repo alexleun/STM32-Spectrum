@@ -63,7 +63,7 @@ def test_estimate_lag_requires_enough_samples() -> None:
 
 def test_v7_tool_constants_match_protocol() -> None:
     tool = load_tool()
-    from stm32daq import protocol as p
+    from stm32spectrum import protocol as p
 
     assert tool.SPEC_VERSION == p.SPECTRUM_PROTOCOL_VERSION
     assert tool.SPEC_CHANNELS == p.SPECTRUM_CHANNELS

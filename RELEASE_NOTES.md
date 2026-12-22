@@ -1,11 +1,11 @@
-# STM32-Spectrum — M4 release notes (firmware 1.2.0)
+# STM32-Spectrum — release notes (firmware 1.3.0, host 0.3.0)
 
 Dual-channel simultaneous-sampling spectrum analyzer firmware for the
 **NUCLEO-F746ZG** (STM32F746ZGT6, Cortex-M7) with on-board FFT analysis,
 Ethernet/UDP raw and spectrum streams, a PA4 test-tone generator, and a
 Windows 11 PySide6 desktop spectrum GUI.
 
-## Firmware 1.2.0
+## Firmware 1.3.0
 
 - **Acquisition:** ADC1+ADC2 regular simultaneous mode on `CH0=A0/PA3` and
   `CH1=A1/PC0`, TIM2 TRGO hardware trigger, circular DMA, 64-block drop-newest
@@ -21,31 +21,41 @@ Windows 11 PySide6 desktop spectrum GUI.
     1 MSPS (verified 0 board drops with 4096-point FFT).
   - Calibrated dBFS magnitudes encoded as uint16 `(dBFS + 120) * 256` clamped
     0–65535, relative to a 2048-count sine.
-- **Spectrum stream:** protocol v8 chunks (up to 256 bins/channel, 16-byte
-  spectrum header + planar CH0/CH1 magnitudes, ≤1072-byte datagram; 9 chunks for
-  4096-point/2049-bin frames).
+  - CH1-CH0 phase per bin from the complex FFTs, encoded as int16 centidegrees
+    (-18000..18000), streamed as protocol v9.
+- **Spectrum stream:** protocol v9 chunks (up to 192 bins/channel, 16-byte
+  spectrum header + planar CH0/CH1 magnitudes + planar CH1-CH0 phase, ≤1200-byte
+  datagram; 11 chunks for 4096-point/2049-bin frames). Protocol v8
+  magnitude-only chunks remain accepted by the host for compatibility.
 - **Control plane (UDP 5000 + serial USART3):** `START`, `STOP`, `STATUS`,
   `HELLO`/`INFO`, `RATE`, `FORMAT`, `FFT`, `WINDOW`, `AVG`, `FPS`, `SIG`.
   Analyzer configuration is refused while streaming (`ERR ... BUSY`).
-  `HELLO` reports `proto=7` in raw mode and `proto=8` in spectrum mode with
+  `HELLO` reports `proto=7` in raw mode and `proto=9` in spectrum mode with
   analysis fields and `raw=1 spectrum=1`.
 - **PA4 test generator:** DAC1_OUT1, 1 Hz–31.25 kHz, sine/triangle/ramp/square/
   saw/DC, off by default.
 
 ## Host tools and desktop GUI
 
-- **Core (`host/stm32daq`):** standard-library protocol parser/builder for
-  v7 raw and v8 spectrum, `SpectrumClient` with v8 chunk reassembly and
+- **Core (`host/stm32spectrum`):** standard-library protocol parser/builder for
+  v7 raw and v8/v9 spectrum, `SpectrumClient` with v8/v9 chunk reassembly and
   counters, `spectrum_math` dBFS/peak/THD helpers, and spectrum-only CLI
-  (`daq info/status/rate/sig/config/spectrum`).
-- **Windows 11 PySide6 GUI (`daq spectrum` or
-  `python -m stm32daq.gui.spectrum_app`):**
+  (`stm32-spectrum info/status/rate/sig/config/spectrum`).
+- **Windows 11 PySide6 GUI (`stm32-spectrum spectrum` or
+  `python -m stm32spectrum.gui.spectrum_app`):**
   - connect/configure/start/stop with data-port PID lock
   - dual-channel overlay, CH0/CH1 visibility, dBFS/dBc scale
-  - linear/log frequency axis, span presets and zoom
-  - peak frequency/level and THD readouts, cursor frequency/level readout
-  - scrolling CH0/CH1 waterfall
+  - linear/log frequency axis, custom Frequency Start/Stop (kHz) + Full span
+  - compact dockable Setup & Display panel with standard File/Setup/View/Help menus and toolbar (Connect/Start, Stop, Default, Auto)
+  - Default and Auto buttons (restore defaults; auto-fit scale/full span)
+  - peak frequency/level, THD and cursor/phase readouts with crosshair Cursor toggle
+  - Spectrum / Waterfall / Marker table view visibility toggles
+  - optional CH1-CH0 difference and CH1/CH0 ratio magnitude traces
+  - up to 8 numbered markers (Peak Marker cycles next-highest distinct peaks, or click-to-add) with calibrated frequency/dBFS and M1-relative deltas; markers stay visible with only Spectrum view shown
+  - per-channel Max Hold, Min Hold and rolling linear-power Average traces with Clear
+  - scrolling CH0/CH1 waterfall (frequency X, history Y) and phase plot (-180°..+180°)
   - sample rate, FFT size, window, averaging and fps controls with apply/restart
+  - Export CSV (current frame + markers/traces metadata) and Save PNG screenshot
 - **Raw bench tools:** `tools/udp_receiver.py` and `tools/spectrum_check.py`
   validate v7 raw streams; if the board is left in `FORMAT SPECTRUM`, they
   automatically issue `STOP` + `FORMAT RAW` and re-query `HELLO`.
@@ -54,17 +64,19 @@ Windows 11 PySide6 desktop spectrum GUI.
 
 | Test | Result |
 |---|---|
-| Build | RAM 213,712 B (65.22%), FLASH 79,648 B (7.60%); flashed via SWD |
+| Build (firmware 1.3.0) | RAM 234,336 B (71.51%), FLASH 80,656 B (7.69%); flashed via SWD |
 | 100 kSPS, 4096 Hann avg 1, 5 kHz | bin 205 / 4999.66 Hz, −1.07 dBFS vs −1.12 expected, CH0=CH1 |
 | 100 kSPS, 4096 Hann avg 1, 31.25 kHz | 31250.00 Hz, −1.14 dBFS, CH0=CH1 |
-| 1 MSPS, 4096 Hann avg 1, 31.25 kHz | 31250.00 Hz, −1.13 dBFS, 0 drops/invalid/lost |
+| 1 MSPS, 4096 Hann avg 1, 31.25 kHz | 31250.00 Hz, −1.12 dBFS, 0 drops/invalid/lost |
+| Protocol v9 phase, common PA4 tone | CH1-CH0 phase 0.0° at 100 kSPS and 1 MSPS, 2049 phase bins, 0 drops/invalid/lost |
+| GUI export/phase | CSV/PNG export, CH1-CH0/ratio traces, 90° synthetic phase plot/cursor tests |
 | 1 MSPS, 1024 flat-top avg 4 | 31250.00 Hz, −1.13 dBFS, 0 drops |
 | 100 kSPS, 4096 Blackman-Harris avg 8 | 31250.00 Hz, −1.17 dBFS, 0 drops |
 | Update rate | 12.11 fps (100 kSPS/4096), 14.31 fps (1 MSPS/4096), 12.23 fps (100 kSPS/2048) |
 | Raw v7 regression | 391 pps, 100.07 kSPS/ch, 0 invalid, correlation 1.0000, skew +0.0003 µs, PASS |
-| GUI offscreen live smoke | rc 0, no traceback, lock released, stream stopped, 0 drops |
+| GUI offscreen live smoke | 5 s connect/config/stream/close, rc 0, no traceback, lock released, stream stopped, 0 drops |
 | Serial CLI | format/fft/window/avg/fps report/set/invalid rejection and STATUS verified |
-| Host tests | 37 passed |
+| Host tests | 56 passed |
 
 ## Build and flash
 
@@ -82,7 +94,7 @@ Host setup:
 $env:PYTHONPATH = Join-Path $PWD 'host'
 python -m pip install -e "host[gui,test]"
 python -m pytest host\tests -q
-python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002
+python -m stm32spectrum.gui.spectrum_app --board 192.168.1.60 --data-port 5002
 ```
 
 ## Known limitations / next milestone
@@ -96,8 +108,13 @@ python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002
 ## Documentation
 
 - [README.md](README.md) — overview, quick start and verification highlights
-- [docs/UDP_PROTOCOL.md](docs/UDP_PROTOCOL.md) — control plane, protocol v7 raw and v8 spectrum
+- [CHANGELOG.md](CHANGELOG.md) — version history
+- [CONTRIBUTING.md](CONTRIBUTING.md) — contribution workflow and checks
+- [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — community expectations
+- [docs/UDP_PROTOCOL.md](docs/UDP_PROTOCOL.md) — control plane, protocol v7 raw and v8/v9 spectrum
 - [docs/ADC_CONFIG.md](docs/ADC_CONFIG.md) — ADC/clock/DMA path and analyzer results
+- [docs/AFE_M5.md](docs/AFE_M5.md) — M5 analog front-end design and test plan
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — build, test hooks and host tests
 - [docs/SPECTRUM_PLAN.md](docs/SPECTRUM_PLAN.md) — architecture and milestones
 - [docs/ROADMAP.md](docs/ROADMAP.md) — backlog and next steps

@@ -77,3 +77,231 @@ controls/validation and GUI construction/update offscreen without hardware.
 
 - **WHEN** a synthetic spectrum frame is fed to the window in Qt offscreen mode
 - **THEN** the plot, peak readout and waterfall update without errors
+
+### Requirement: Export spectrum frame and screenshot
+
+The GUI SHALL provide Export CSV and Save Screenshot actions. CSV SHALL contain
+frequency_hz, ch0_dbfs, ch1_dbfs, ch1_minus_ch0_db, ch1_over_ch0_db and
+phase_deg (when available), plus metadata for rate, fft_size, window, avg and
+frame_seq. Screenshot SHALL save the spectrum/waterfall view as PNG. Errors
+SHALL be shown without stopping streaming.
+
+#### Scenario: Export current frame to CSV
+
+- **WHEN** the operator exports a frame while streaming
+- **THEN** the CSV has one row per bin with frequency and both channel dBFS values plus metadata
+- **AND** streaming continues unchanged
+
+#### Scenario: Export error is visible
+
+- **WHEN** the target path cannot be written
+- **THEN** the status area shows an error and the window remains usable
+
+### Requirement: CH0/CH1 magnitude comparison traces
+
+The GUI SHALL offer optional CH1-CH0 difference and CH1/CH0 ratio traces in dB
+derived from the current magnitude bins, with visibility toggles and cursor
+readouts; both SHALL be included in CSV exports.
+
+#### Scenario: Magnitude math updates with frames
+
+- **WHEN** a frame with CH0 at -6 dBFS and CH1 at -12 dBFS is displayed
+- **THEN** the difference/ratio trace shows -6 dB and the readout agrees
+- **AND** toggling the trace hides only that trace
+
+### Requirement: Phase difference display
+
+The GUI SHALL display CH1 minus CH0 phase difference in degrees in a phase plot
+with a -180° to +180° axis when phase data is present, with visibility toggle
+and cursor/peak phase readout. Frames without phase data SHALL hide the phase
+view without errors.
+
+#### Scenario: Synthetic 90° phase frame
+
+- **WHEN** a spectrum frame with +90° CH1-CH0 phase at the peak is ingested
+- **THEN** the phase plot and cursor readout show approximately +90°
+- **AND** a v8 frame without phase hides the phase view cleanly
+
+### Requirement: Numbered markers and calibrated deltas
+
+The GUI SHALL support up to eight numbered markers placed by peak search or
+plot click on the chosen CH0/CH1 trace. Each marker SHALL report parabolic
+interpolated frequency and calibrated dBFS; markers after M1 SHALL show delta
+frequency and delta dB relative to M1 using calibrated trace values. Markers
+SHALL be clearable and capped at eight.
+
+#### Scenario: Peak marker and delta
+
+- **WHEN** a frame with CH0 peak -6 dBFS at bin 205 and CH1 peak -12 dBFS at bin 205 is displayed
+- **THEN** Peak Marker on CH0 creates M1 near 5.005 kHz and -6.00 dBFS
+- **AND** adding an M2 marker on CH1 at the same bin reports delta frequency near 0 and delta dB near -6
+
+#### Scenario: Marker cap and clear
+
+- **WHEN** eight markers exist and another is requested, then Clear markers is used
+- **THEN** the ninth request is refused with a visible status message and all markers/graphics/tables are removed by Clear markers
+
+### Requirement: Max/min hold traces
+
+The GUI SHALL maintain per-channel per-bin maximum-hold and minimum-hold traces
+in calibrated dBFS over incoming frames, with independent visibility toggles
+and a clear/reset action that also restores the trace curves.
+
+#### Scenario: Hold captures extremes
+
+- **WHEN** two frames at the same bin report -6 dBFS then -12 dBFS
+- **THEN** Max hold shows -6 dBFS and Min hold shows -12 dBFS
+- **AND** Clear traces resets both traces
+
+### Requirement: Average trace over frames
+
+The GUI SHALL maintain a per-channel linear-power average trace over a rolling
+window of 1–256 received frames (default 16), with visibility toggle and clear
+action. The averaged dBFS SHALL be computed from mean linear power, not mean dB.
+
+#### Scenario: Linear-power average
+
+- **WHEN** frames with -6 dBFS and -12 dBFS are accumulated with an average window of at least 2
+- **THEN** the average trace reports 10*log10((10^(-0.6)+10^(-1.2))/2) dBFS
+- **AND** changing the window to 1 leaves only the latest frame
+
+### Requirement: Marker/trace export
+
+CSV export SHALL include marker metadata comments (channel, frequency, dBFS and
+M1-relative deltas when applicable) and max/min/average trace columns for the
+selected trace channel.
+
+#### Scenario: Export includes markers and traces
+
+- **WHEN** markers and traces are active and Export CSV is used
+- **THEN** the CSV includes marker metadata lines and max_hold_dbfs, min_hold_dbfs, avg_dbfs columns
+
+### Requirement: Next-highest peak marker
+
+Peak Marker SHALL add the highest unmarked local peak on the selected CH0/CH1
+trace: the first click adds M1 at the global peak; each subsequent click adds
+M2, M3, ... at the next-highest distinct local peak, excluding bins within
+three bins of existing markers on that channel. If no strict local peak exists,
+the highest unmarked bin SHALL be used.
+
+#### Scenario: Repeat Peak Marker for second-highest peak
+
+- **WHEN** a frame has a highest peak at bin 205 and a second distinct peak at bin 410
+- **THEN** the first Peak Marker click creates M1 at bin 205 and the second click creates M2 at bin 410
+- **AND** the marker table shows M2's calibrated dBFS and delta relative to M1
+
+#### Scenario: Sidelobe near existing marker is skipped
+
+- **WHEN** a smaller local peak exists within three bins of an existing marker
+- **THEN** the next Peak Marker click selects the next-highest peak outside that exclusion zone
+
+#### Scenario: Marker limit remains enforced
+
+- **WHEN** eight markers already exist and Peak Marker is clicked
+- **THEN** no ninth marker is added and the status area shows the marker limit message
+
+### Requirement: Default and Auto set controls
+
+The GUI SHALL provide Default and Auto buttons. Default SHALL restore default
+analyzer/display settings, clear traces/markers and re-apply configuration if
+connected. Auto SHALL reset to full span and fit the spectrum vertical range to
+the current selected trace with at least 20 dB span.
+
+#### Scenario: Default restores settings
+
+- **WHEN** the operator changes rate/FFT/window/avg/fps/display options and clicks Default
+- **THEN** rate=100000, FFT=4096, Hann, avg=4, fps=15, dBFS, linear axis, Full span and default checkbox states are restored
+- **AND** traces/markers are cleared and status reports defaults restored
+
+#### Scenario: Auto fits vertical scale
+
+- **WHEN** a frame with peak -6 dBFS and floor -120 dBFS is displayed and Auto is clicked
+- **THEN** the Y range encloses the trace with ~5 dB padding, at least 20 dB span, and Full x span is selected
+
+### Requirement: Crosshair cursor
+
+The GUI SHALL provide a Cursor toggle (default on) that draws vertical and
+horizontal crosshair lines on the spectrum plot and shows frequency, CH0/CH1
+dBFS and phase (when available) for the nearest bin. Disabling cursor SHALL
+hide the lines and readout.
+
+#### Scenario: Cursor follows mouse position
+
+- **WHEN** cursor is enabled and the mouse moves over the spectrum plot
+- **THEN** crosshair lines track the position and the readout shows frequency and calibrated channel levels
+
+#### Scenario: Cursor disabled
+
+- **WHEN** the Cursor checkbox is unchecked
+- **THEN** crosshair lines are hidden and the readout shows Cursor: off
+
+### Requirement: Selectable views
+
+The GUI SHALL provide Spectrum view, Waterfall view and Marker view toggles
+(default checked). Unchecking SHALL hide the corresponding plot/table (and
+marker lines/labels) without discarding data; re-checking SHALL restore them.
+
+#### Scenario: Hide and restore views
+
+- **WHEN** Spectrum view, Waterfall view and Marker view are unchecked then checked again
+- **THEN** the spectrum plot, waterfall plot, marker table/lines/labels hide and restore cleanly
+
+### Requirement: Correct waterfall orientation
+
+The waterfall SHALL display frequency on the X axis and history/time on the Y
+axis, with newest history rows scrolling vertically.
+
+#### Scenario: Waterfall image orientation
+
+- **WHEN** a frame is ingested into the waterfall
+- **THEN** the image uses row-major orientation with shape (history_rows, bins) so frequency maps to X and history to Y
+
+### Requirement: Standard menus and key-control toolbar
+
+The GUI SHALL provide a Windows-style menu bar: File (Export CSV, Save
+Screenshot, Exit), Setup (Show Controls Panel, Default Settings, Auto Set,
+Clear Traces, Clear Markers), View (checkable Spectrum, Waterfall, Phase,
+Marker Table, Legend, Cursor) and Help (About STM32-Spectrum). A visible top
+toolbar SHALL contain Connect/Start, Stop, Default and Auto controls.
+
+#### Scenario: Menu and toolbar available
+
+- **WHEN** the spectrum window opens
+- **THEN** File/Setup/View/Help menus and the Connect/Start, Stop, Default and Auto toolbar buttons are present and functional
+- **AND** View menu checkable actions stay synchronized with their checkboxes
+
+### Requirement: Dockable compact setup panel
+
+The analyzer, display, trace, marker and view controls SHALL be arranged in a
+compact right-side dockable, scrollable setup panel rather than multiple
+full-width rows over the plots. The panel SHALL be movable/floatable and
+toggleable from the Setup menu.
+
+#### Scenario: Control panel visible and toggleable
+
+- **WHEN** the operator unchecks Setup > Show Controls Panel
+- **THEN** the controls dock hides and the plot area expands; re-checking restores it
+
+### Requirement: Custom frequency display range
+
+The GUI SHALL provide frequency start/stop controls (kHz) and a Full span button
+to set the displayed frequency range. The selected range SHALL apply to the
+spectrum and phase plots (linear or log axis) and waterfall frequency axis and
+SHALL persist across incoming frames; Default/Auto SHALL restore full span.
+
+#### Scenario: Display 10-50 kHz range
+
+- **WHEN** the operator sets Start=10 kHz and Stop=50 kHz
+- **THEN** spectrum, phase and waterfall X axes show 10 kHz..50 kHz
+- **AND** Full span restores 0..current Nyquist
+
+### Requirement: Marker overlays independent of marker table
+
+Peak Marker and click-to-add markers SHALL work and remain visible on the
+spectrum plot when only Spectrum view is enabled (waterfall and marker table
+hidden); the Marker table toggle SHALL only hide/show the table.
+
+#### Scenario: Only spectrum view enabled
+
+- **WHEN** Waterfall view and Marker table are unchecked and the operator clicks Peak Marker
+- **THEN** a marker is added, its marker line/label is visible on the spectrum, and the hidden marker table is updated

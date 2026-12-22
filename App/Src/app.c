@@ -76,7 +76,7 @@ void App_Loop(void)
 
     /* Drain up to 16 blocks per pass. Raw mode streams each block as v7;
        spectrum mode feeds both channels into the on-board analyzer and sends
-       completed spectrum frames as chunked v8 packets. */
+       completed spectrum frames as chunked v9 packets. */
     if (!App_TestStalled())
     {
         const bool spectrum_fmt =

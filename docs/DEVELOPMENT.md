@@ -12,7 +12,7 @@ python tools\spectrum_check.py --data-port 5002 --seconds 5
 # spectrum GUI needs host[gui]; offscreen smoke on Windows:
 $env:PYTHONPATH = Join-Path $PWD 'host'
 $env:QT_QPA_PLATFORM = 'offscreen'
-python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002 --smoke 5
+python -m stm32spectrum.gui.spectrum_app --board 192.168.1.60 --data-port 5002 --smoke 5
 ```
 
 The raw tools auto-switch a board left in `FORMAT SPECTRUM` back to `FORMAT
@@ -52,13 +52,14 @@ Host setup and CLI/GUI usage:
 
 ```powershell
 python -m pip install -e "host[gui,test]"
-daq info --board 192.168.1.60
-daq config --fft 2048 --window blackmanharris --avg 8 --fps 10
-daq spectrum --board 192.168.1.60 --data-port 5002
+stm32-spectrum info --board 192.168.1.60
+stm32-spectrum config --fft 2048 --window blackmanharris --avg 8 --fps 10
+stm32-spectrum spectrum --board 192.168.1.60 --data-port 5002
 ```
 
-The host tree is spectrum-only: protocol v7/v8, spectrum client/reassembly,
-peak/THD math, PySide6 spectrum GUI, spectrum CLI, PID lock and packaging.
+The host tree is spectrum-only: protocol v7/v8/v9, spectrum client/reassembly,
+peak/THD math, trace/marker math, PySide6 spectrum GUI, spectrum CLI, PID lock
+and packaging.
 
 ## OpenSpec
 

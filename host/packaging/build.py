@@ -24,7 +24,7 @@ ROOT = HOST.parent
 
 
 def read_version() -> str:
-    source = (HOST / "stm32daq" / "__init__.py").read_text(encoding="utf-8")
+    source = (HOST / "stm32spectrum" / "__init__.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     for node in tree.body:
         if not isinstance(node, ast.Assign):
@@ -34,7 +34,7 @@ def read_version() -> str:
                 value = node.value
                 if isinstance(value, ast.Constant) and isinstance(value.value, str):
                     return value.value
-    raise SystemExit("cannot find __version__ in host/stm32daq/__init__.py")
+    raise SystemExit("cannot find __version__ in host/stm32spectrum/__init__.py")
 
 
 VERSION = read_version()
@@ -86,7 +86,7 @@ def write_version_info() -> None:
         encoding="utf-8",
     )
     (PACKAGING / "version_info_cli.txt").write_text(
-        _version_info("STM32-Spectrum command line tools", "daq", "daq.exe"),
+        _version_info("STM32-Spectrum command line tools", "stm32-spectrum-cli", "stm32-spectrum-cli.exe"),
         encoding="utf-8",
     )
 
@@ -103,11 +103,11 @@ def build() -> Path:
     shutil.rmtree(dist, ignore_errors=True)
     write_version_info()
 
-    icon = PACKAGING / "stm32daq.ico"
+    icon = PACKAGING / "stm32spectrum.ico"
     if not icon.exists():
         run([sys.executable, str(PACKAGING / "make_icon.py")], cwd=HOST)
 
-    for spec in ("stm32daq.spec", "daq.spec"):
+    for spec in ("gui.spec", "cli.spec"):
         run(
             [
                 sys.executable,
@@ -141,13 +141,23 @@ def assemble(dist: Path) -> Path:
         else:
             shutil.copy2(item, target)
 
-    shutil.copy2(dist / "daq.exe", release / "daq.exe")
+    shutil.copy2(dist / "stm32-spectrum-cli.exe", release / "stm32-spectrum-cli.exe")
     readme = (PACKAGING / "README.txt").read_text(encoding="utf-8")
     (release / "README.txt").write_text(
         readme.replace("@VERSION@", VERSION), encoding="utf-8", newline="\r\n"
     )
 
-    for name in ("README.md", "RELEASE_NOTES.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+    for name in (
+        "README.md",
+        "RELEASE_NOTES.md",
+        "CHANGELOG.md",
+        "CONTRIBUTING.md",
+        "CODE_OF_CONDUCT.md",
+        "SECURITY.md",
+        "AGENTS.md",
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md",
+    ):
         source = ROOT / name
         if source.exists():
             shutil.copy2(source, release / name)
@@ -162,6 +172,7 @@ def assemble(dist: Path) -> Path:
         "PINOUT.md",
         "ROADMAP.md",
         "SPECTRUM_PLAN.md",
+        "AFE_M5.md",
     ):
         source = ROOT / "docs" / name
         if source.exists():

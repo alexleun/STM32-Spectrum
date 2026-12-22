@@ -30,7 +30,7 @@ overdrive enabled, FLASH_LATENCY_7, `SCB_EnableICache()`.
 auto-generates voltage scale 1, over-drive enable and `FLASH_LATENCY_7` for
 216 MHz. `Core/Src/main.c` is now CubeMX-generated with `SCB_EnableICache()`
 preserved in `USER CODE BEGIN Init`. `spectrum.c` still owns the runtime
-dual-mode ADC/DMA/TIM2 register setup.
+dual-channel ADC/DMA/TIM2 register setup.
 
 ## Spectrum acquisition configuration
 
@@ -47,7 +47,7 @@ dual-mode ADC/DMA/TIM2 register setup.
 | Block | 256 frames interleaved `(CH0, CH1)` u16 = 1024 B |
 | Ring | 64-block drop-newest SPSC ring (~16 ms margin at 1 MSPS) |
 | Raw transfer | protocol v7 (boot default), 1056 B UDP datagram, 256-frame paired blocks |
-| Spectrum transfer | protocol v8 (`FORMAT SPECTRUM`), chunked frames ≤1072 B, 16 B spectrum header + planar CH0/CH1 magnitudes |
+| Spectrum transfer | protocol v9 (`FORMAT SPECTRUM`), chunked frames ≤1200 B, 16 B spectrum header + planar CH0/CH1 magnitudes + planar CH1-CH0 phase (v8 magnitude-only accepted by host) |
 | On-board analyzer | 1024/2048/4096-point real FFT (default 4096 Hann), DC removal, exponential average 1-64 (default 4), target 1-50 fps (default 15), `(dBFS+120)*256` encoding |
 | CRC | CRC-16/CCITT-FALSE, table copied to RAM at `Net_Init` |
 
@@ -74,7 +74,7 @@ low-impedance source (PA4 jumper works on the bench).
 - Ring overflow (`debug stall 1000`): `acq_drop=360`, acquisition continued
 - Fault (`debug fault`): `FAULT: TEST fault`, publishing stopped
 
-### On-board FFT measurements (M4, firmware 1.2.0)
+### On-board FFT measurements (M4/M4.1, firmware 1.2.0/1.3.0)
 
 - Incremental analyzer service keeps each `App_Loop` slice bounded; 0 board
   drops at 1 MSPS with 4096-point FFT.
@@ -86,6 +86,9 @@ low-impedance source (PA4 jumper works on the bench).
 - 100 kSPS, 4096 Blackman-Harris avg 8: 31250.00 Hz, −1.17 dBFS, 0 drops.
 - Measured update rate: 12.11 fps (100 kSPS/4096), 14.31 fps (1 MSPS/4096),
   12.23 fps (100 kSPS/2048).
+- Protocol v9 phase (firmware 1.3.0): common PA4 31.25 kHz tone gives CH1-CH0
+  phase 0.0° at 100 kSPS and 1 MSPS, 2049 phase bins, 0 drops/invalid/lost;
+  build RAM 234,336 B (71.51%), FLASH 80,656 B (7.69%).
 
 ## PA4 test signal generator
 

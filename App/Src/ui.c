@@ -112,7 +112,7 @@ static void ui_print_help(void)
     printf("  stream stop               stop UDP stream\r\n");
     printf("  ui compact|dashboard      select display mode\r\n");
     printf("  rate [<hz>]               report or set rate (100000/200000/500000/1000000)\r\n");
-    printf("  format [raw|spectrum]     report or set data format (v7 raw / v8 spectrum)\r\n");
+    printf("  format [raw|spectrum]     report or set data format (v7 raw / v9 spectrum)\r\n");
     printf("  fft [1024|2048|4096]      report or set on-board FFT size\r\n");
     printf("  window [hann|blackmanharris|flattop]  report or set FFT window\r\n");
     printf("  avg [1-64]                report or set exponential averaging\r\n");
@@ -145,9 +145,8 @@ static void ui_print_banner(void)
     printf(" ACQ %lu Hz x %u ch (CH0=A0/PA3, CH1=A1/PC0) | UDP %u/%u\r\n",
            (unsigned long)App_GetRate(), (unsigned)App_GetChannels(),
            (unsigned)NET_CONTROL_PORT, (unsigned)NET_DATA_PORT);
-    printf(" Paired blocks %u frames | raw=v7 (%u B) spectrum=v8 | PA4 tone on SIG\r\n",
-           (unsigned)SPEC_BLOCK_FRAMES,
-           (unsigned)(32u + SPEC_BLOCK_FRAMES * SPEC_CHANNELS * 2u));
+    printf(" Paired blocks %u frames | raw=v7 (1056 B) spectrum=v9 | PA4 tone on SIG\r\n",
+           (unsigned)SPEC_BLOCK_FRAMES);
     printf(" LEDs: LD1 life  LD2 acquisition  LD3 link/stream\r\n");
     printf(" Type 'help' for commands.\r\n");
     printf("============================================================\r\n");

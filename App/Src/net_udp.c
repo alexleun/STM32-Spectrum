@@ -5,7 +5,7 @@
  * Control: UDP port 5000, ASCII START/STOP/STATUS/HELLO/RATE/SIG plus analyzer
  *          config FORMAT/FFT/WINDOW/AVG/FPS, replies to the sender.
  * Data: raw format = protocol v7, 256-frame paired blocks (1056 B datagram);
- *       spectrum format = protocol v8, chunked FFT frames (<=1072 B datagram).
+ *       spectrum format = protocol v9, chunks with magnitude + phase (<=1200 B).
  */
 #include "net_udp.h"
 
@@ -58,14 +58,16 @@ typedef struct __attribute__((packed))
     uint32_t frame_seq;
 } SpecChunkHeader;
 
-_Static_assert(sizeof(SpecChunkHeader) == 16u, "v8 chunk header must be 16 bytes");
+_Static_assert(sizeof(SpecChunkHeader) == 16u, "v8/v9 chunk header must be 16 bytes");
 _Static_assert(sizeof(DaqHeader) + sizeof(SpecChunkHeader) +
-                   SA_CHUNK_BINS * SPEC_CHANNELS * sizeof(uint16_t) <= 1472u,
-               "v8 spectrum chunk must fit one Ethernet frame");
+                   SA_PHASE_CHUNK_BINS * SPEC_CHANNELS * sizeof(uint16_t) +
+                   SA_PHASE_CHUNK_BINS * sizeof(int16_t) <= 1472u,
+               "v9 spectrum chunk must fit one Ethernet frame");
 
-#define NET_PROTOCOL_VERSION_RAW       7u
-#define NET_PROTOCOL_VERSION_SPECTRUM  8u
-#define NET_FIRMWARE_VERSION           "1.2.0"
+#define NET_PROTOCOL_VERSION_RAW          7u
+#define NET_PROTOCOL_VERSION_SPECTRUM     8u
+#define NET_PROTOCOL_VERSION_SPECTRUM_PHASE 9u
+#define NET_FIRMWARE_VERSION              "1.3.0"
 
 /* flags: bit 0 = streaming, bit 1 = sync_tick valid. */
 #define NET_FLAG_STREAMING      0x0001u
@@ -75,7 +77,8 @@ _Static_assert(sizeof(DaqHeader) + sizeof(SpecChunkHeader) +
 #define NET_HELLO_MAX           512u
 static char s_hello[NET_HELLO_MAX];
 static uint8_t s_chunk_payload[sizeof(SpecChunkHeader) +
-                               SA_CHUNK_BINS * SPEC_CHANNELS * sizeof(uint16_t)];
+                               SA_PHASE_CHUNK_BINS * SPEC_CHANNELS * sizeof(uint16_t) +
+                               SA_PHASE_CHUNK_BINS * sizeof(int16_t)];
 
 static struct udp_pcb *s_pcb;
 static ip_addr_t s_dest;
@@ -202,7 +205,7 @@ static uint16_t hello_build(void)
     const unsigned channels = (unsigned)App_GetChannels();
     const SaFormat fmt = SpectrumAnalysis_Format();
     const unsigned proto = (fmt == SA_FORMAT_SPECTRUM)
-                               ? NET_PROTOCOL_VERSION_SPECTRUM
+                               ? NET_PROTOCOL_VERSION_SPECTRUM_PHASE
                                : NET_PROTOCOL_VERSION_RAW;
     size_t off;
     int n;
@@ -422,12 +425,12 @@ void Net_SendSpectrumFrame(const SpectrumFrame *frame)
     }
 
     for (uint32_t start = 0u; start < (uint32_t)frame->bins;
-         start += SA_CHUNK_BINS)
+         start += SA_PHASE_CHUNK_BINS)
     {
         uint32_t count = (uint32_t)frame->bins - start;
-        if (count > SA_CHUNK_BINS)
+        if (count > SA_PHASE_CHUNK_BINS)
         {
-            count = SA_CHUNK_BINS;
+            count = SA_PHASE_CHUNK_BINS;
         }
 
         SpecChunkHeader sh;
@@ -440,17 +443,20 @@ void Net_SendSpectrumFrame(const SpectrumFrame *frame)
         sh.frame_seq = frame->frame_seq;
 
         const uint16_t ch_bytes = (uint16_t)(count * sizeof(uint16_t));
+        const uint16_t phase_bytes = (uint16_t)(count * sizeof(int16_t));
         const uint16_t payload_bytes =
-            (uint16_t)(sizeof(sh) + 2u * ch_bytes);
+            (uint16_t)(sizeof(sh) + 2u * ch_bytes + phase_bytes);
         memcpy(s_chunk_payload, &sh, sizeof(sh));
         memcpy(&s_chunk_payload[sizeof(sh)], &frame->mag[0][start], ch_bytes);
         memcpy(&s_chunk_payload[sizeof(sh) + ch_bytes],
                &frame->mag[1][start], ch_bytes);
+        memcpy(&s_chunk_payload[sizeof(sh) + 2u * ch_bytes],
+               &frame->phase[start], phase_bytes);
 
         DaqHeader header;
         memset(&header, 0, sizeof(header));
         memcpy(header.magic, "DAQ1", 4u);
-        header.version = NET_PROTOCOL_VERSION_SPECTRUM;
+        header.version = NET_PROTOCOL_VERSION_SPECTRUM_PHASE;
         header.header_len = (uint8_t)sizeof(header);
         header.flags = (uint16_t)(NET_FLAG_STREAMING | NET_FLAG_TICK_VALID);
         header.sequence = s_sequence;

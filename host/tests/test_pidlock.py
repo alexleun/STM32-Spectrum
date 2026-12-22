@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from stm32daq.pidlock import LockError, PidLock
+from stm32spectrum.pidlock import LockError, PidLock
 
 
 def test_second_acquirer_is_refused(tmp_path: Path) -> None:

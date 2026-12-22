@@ -43,6 +43,10 @@ static float s_sum[SPEC_CHANNELS];
 static float s_fft_re[SA_FFT_MAX];
 static float s_fft_im[SA_FFT_MAX];
 
+/* CH0 complex spectrum retained for cross-phase during CH1 conversion. */
+static float s_ch0_re[SA_BINS_MAX];
+static float s_ch0_im[SA_BINS_MAX];
+
 /* Exponential average of linear amplitude per bin per channel. */
 static float s_avg[SPEC_CHANNELS][SA_BINS_MAX];
 static bool s_avg_valid;
@@ -235,8 +239,9 @@ static void sa_service_magnitude(void)
 
     for (uint32_t k = start; k < end; k++)
     {
-        const float mag = sqrtf(s_fft_re[k] * s_fft_re[k] +
-                                s_fft_im[k] * s_fft_im[k]);
+        const float re = s_fft_re[k];
+        const float im = s_fft_im[k];
+        const float mag = sqrtf(re * re + im * im);
         const float scale = ((k == 0u) || (k == (n / 2u)))
                                 ? (1.0f / s_window_sum)
                                 : (2.0f / s_window_sum);
@@ -251,6 +256,30 @@ static void sa_service_magnitude(void)
             s_avg[ch][k] += (amp - s_avg[ch][k]) * inv_avg;
         }
         s_frame.mag[ch][k] = sa_encode_db(s_avg[ch][k]);
+
+        if (ch == 0u)
+        {
+            s_ch0_re[k] = re;
+            s_ch0_im[k] = im;
+        }
+        else
+        {
+            /* CH1 * conj(CH0) -> phase difference in (-180, +180]. */
+            const float cross_re = re * s_ch0_re[k] + im * s_ch0_im[k];
+            const float cross_im = im * s_ch0_re[k] - re * s_ch0_im[k];
+            const float deg = atan2f(cross_im, cross_re) * (180.0f / SA_PI);
+            int32_t cdeg = (int32_t)(deg * 100.0f +
+                                     ((deg >= 0.0f) ? 0.5f : -0.5f));
+            if (cdeg < -18000)
+            {
+                cdeg = -18000;
+            }
+            else if (cdeg > 18000)
+            {
+                cdeg = 18000;
+            }
+            s_frame.phase[k] = (int16_t)cdeg;
+        }
     }
 
     s_job_bin = end;

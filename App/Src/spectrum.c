@@ -9,9 +9,8 @@
  *   TIM2 update TRGO -> ADC1 external trigger (rising), 100 kSPS
  *   DMA2 Stream 0 circular, 32-bit words, 2 x 256 words (two halves)
  *
- * The CubeMX baseline owns ADC1 for DAQ mode. Spectrum mode reconfigures
- * ADC1/ADC2/DMA2 Stream 0 at mode-switch time; acq.c snapshots and restores
- * the generated DAQ configuration when returning to DAQ mode.
+ * Spectrum_Start() owns the runtime ADC1/ADC2/DMA2 Stream 0 configuration;
+ * the CubeMX baseline still carries the inherited DAQ peripheral setup.
  */
 #include "spectrum.h"
 

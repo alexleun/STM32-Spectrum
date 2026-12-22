@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from stm32daq import protocol as p
+from stm32spectrum import protocol as p
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

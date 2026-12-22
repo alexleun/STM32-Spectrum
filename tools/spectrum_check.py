@@ -195,7 +195,7 @@ def main() -> int:
             return 1
         identity, fields, names = hello
         print(f"device : {identity}")
-        if fields.get("proto") == "8":
+        if fields.get("proto") in ("8", "9"):
             print("format : board is in spectrum mode; switching to raw v7")
             try:
                 stop_reply = command(control, board, "STOP")

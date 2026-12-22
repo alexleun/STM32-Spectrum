@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "stm32daq"
+name = "stm32-spectrum"
 dynamic = ["version"]
 description = "Host tools, protocol library and PySide6 spectrum GUI for the STM32-Spectrum board"
 readme = "README.md"
@@ -17,13 +17,13 @@ test = ["pytest>=8"]
 package = ["pyinstaller>=6"]
 
 [project.scripts]
-daq = "stm32daq.cli:main"
+stm32-spectrum = "stm32spectrum.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["stm32daq*"]
+include = ["stm32spectrum*"]
 
 [tool.setuptools.dynamic]
-version = { attr = "stm32daq.__version__" }
+version = { attr = "stm32spectrum.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

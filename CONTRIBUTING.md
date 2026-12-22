@@ -2,14 +2,16 @@
 
 Bug reports, feature requests and pull requests are welcome. This is a small
 hardware/software project, so clear reproduction steps and bench notes are
-especially valuable.
+especially valuable. By participating, you agree to follow the
+[Code of Conduct](CODE_OF_CONDUCT.md). For security issues, report privately as
+described in [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
 ## Reporting a bug
 
 1. Check the documentation in [`docs/`](docs) and the relevant OpenSpec
    capability in [`openspec/specs/`](openspec/specs).
 2. Open an issue using the **Bug report** template. Include the component,
-   firmware version (`HELLO` or `status`), host version (`daq --version`) or
+   firmware version (`HELLO` or `status`), host version (`stm32-spectrum --version`) or
    commit, and steps to reproduce.
 3. For hardware issues, include the board, wiring, commands run, and relevant
    `monitor.cmd` or serial/UDP `STATUS` output.
@@ -71,8 +73,8 @@ contributors may need a maintainer to approve workflow runs on their fork.
 - Host package: `python -m pip install -e "host[gui,test]"`; headless tests
   run with `$env:PYTHONPATH = Join-Path $PWD 'host';
   python -m pytest host\tests -q`. The spectrum desktop GUI is launched with
-  `python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002`
-  or `daq spectrum`.
+  `python -m stm32spectrum.gui.spectrum_app --board 192.168.1.60 --data-port 5002`
+  or `stm32-spectrum spectrum`.
 - New behavior is planned and recorded with OpenSpec: see `AGENTS.md`,
   [`openspec/specs/`](openspec/specs) and the completed changes under
   [`openspec/changes/archive/`](openspec/changes/archive).

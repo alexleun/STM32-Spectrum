@@ -37,7 +37,7 @@ bool Net_Init(void);
 /** Send one spectrum block as a v7 data packet, if streaming is active. */
 void Net_SendBlock(const SpecBlock *block);
 
-/** Send one SpectrumFrame as protocol v8 chunk packets, if streaming. */
+/** Send one SpectrumFrame as protocol v9 chunk packets, if streaming. */
 void Net_SendSpectrumFrame(const SpectrumFrame *frame);
 
 /** Start streaming to the given IPv4 string and port. NULL/0 use defaults. */

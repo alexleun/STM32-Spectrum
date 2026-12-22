@@ -24,7 +24,7 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $env:PYTHONPATH = "host"
-          $version = (python -c "import stm32daq; print(stm32daq.__version__)").Trim()
+          $version = (python -c "import stm32spectrum; print(stm32spectrum.__version__)").Trim()
           if ($tag -ne "v$version") {
             throw "Tag $tag does not match package version v$version"
           }
@@ -45,9 +45,9 @@ jobs:
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
-          $version = (python -c "import stm32daq; print(stm32daq.__version__)").Trim()
-          & "dist\STM32-Spectrum-$version-win64\daq.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw "daq --version failed" }
+          $version = (python -c "import stm32spectrum; print(stm32spectrum.__version__)").Trim()
+          & "dist\STM32-Spectrum-$version-win64\stm32-spectrum-cli.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "stm32-spectrum --version failed" }
           $gui = Start-Process -FilePath "dist\STM32-Spectrum-$version-win64\STM32-Spectrum.exe" -ArgumentList "--smoke", "2", "--no-connect" -Wait -PassThru
           if ($gui.ExitCode -ne 0) { throw "GUI smoke failed: $($gui.ExitCode)" }
 
@@ -57,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $version = (python -c "import stm32daq; print(stm32daq.__version__)").Trim()
+          $version = (python -c "import stm32spectrum; print(stm32spectrum.__version__)").Trim()
           $zip = "dist/STM32-Spectrum-$version-win64.zip"
           $args = @(
             "release", "create", $tag, $zip,

@@ -3,8 +3,12 @@ STM32-Spectrum host package @VERSION@
 
 This folder contains:
 
-  STM32-Spectrum.exe    PySide6 desktop spectrum GUI
-  daq.exe               command line (spectrum, info, status, rate, sig, config)
+  STM32-Spectrum.exe      PySide6 desktop spectrum GUI
+  stm32-spectrum-cli.exe  command line (spectrum, info, status, rate, sig, config)
+
+See README.md in this folder for the full GUI feature list, setup and release
+notes. Documentation is included under docs\ (protocol, ADC, development,
+pinout, boards, roadmap and the planned M5 analog front end).
 
 Quick start
 -----------
@@ -15,20 +19,23 @@ Quick start
 3. The STM32-Spectrum board default address is 192.168.1.60. Raw protocol v7 is
    the boot default; the spectrum GUI selects FORMAT SPECTRUM automatically.
 4. Start STM32-Spectrum.exe, enter the board address (default 192.168.1.60),
-   and click Connect && Start. The window displays CH0/CH1 spectra and
-   waterfall, peak/THD/cursor readouts and analyzer controls. Closing the window
-   stops the stream and releases the data-port lock.
+   and click Connect && Start. The window displays CH0/CH1 spectra, waterfall
+   and phase, peak/THD/cursor readouts, markers, hold/average traces and the
+   dockable Setup & Display panel. Closing the window stops the stream and
+   releases the data-port lock.
 
 Command line examples:
 
-  daq.exe --version
-  daq.exe info --board 192.168.1.60
-  daq.exe status --board 192.168.1.60
-  daq.exe config --board 192.168.1.60 --fft 2048 --window blackmanharris --avg 8 --fps 10
-  daq.exe rate --board 192.168.1.60 --hz 1000000
-  daq.exe sig --board 192.168.1.60 wave sine
-  daq.exe spectrum --board 192.168.1.60 --data-port 5002
+  stm32-spectrum-cli.exe --version
+  stm32-spectrum-cli.exe info --board 192.168.1.60
+  stm32-spectrum-cli.exe status --board 192.168.1.60
+  stm32-spectrum-cli.exe config --board 192.168.1.60 --fft 2048 --window blackmanharris --avg 8 --fps 10
+  stm32-spectrum-cli.exe rate --board 192.168.1.60 --hz 1000000
+  stm32-spectrum-cli.exe sig --board 192.168.1.60 wave sine
+  stm32-spectrum-cli.exe spectrum --board 192.168.1.60 --data-port 5002
 
 Raw v7 bench tools (tools\udp_receiver.py and tools\spectrum_check.py) are in
 the source repository; they auto-switch a board left in FORMAT SPECTRUM back to
-FORMAT RAW. Documentation is included under docs\ and in README.md.
+FORMAT RAW. Repository links (security policy, contributing guide, issue
+tracker and releases) are on GitHub:
+https://github.com/alexleun/STM32-Spectrum

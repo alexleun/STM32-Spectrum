@@ -16,9 +16,9 @@ $ErrorActionPreference = 'Stop'
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $BuildDir = Join-Path $ProjectRoot "build\$Config"
 
-$init = Get-Content (Join-Path $ProjectRoot 'host\stm32daq\__init__.py') -Raw
+$init = Get-Content (Join-Path $ProjectRoot 'host\stm32spectrum\__init__.py') -Raw
 if ($init -notmatch '(?m)^__version__\s*=\s*"([^"]+)"') {
-    throw 'Cannot find __version__ in host\stm32daq\__init__.py'
+    throw 'Cannot find __version__ in host\stm32spectrum\__init__.py'
 }
 $Version = $Matches[1]
 

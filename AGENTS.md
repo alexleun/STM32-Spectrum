@@ -21,9 +21,11 @@
   64-block drop-newest SPSC ring (~16 ms margin at 1 MSPS).
 - **Transport:** protocol v7 raw (boot default) = 32-byte header + 1024-byte
   payload, CRC-16 (RAM table), 1056-byte UDP datagram, ~391 to ~3906 packets/s
-  depending on rate. Protocol v8 (`FORMAT SPECTRUM`) = chunked on-board FFT
+  depending on rate. Protocol v9 (`FORMAT SPECTRUM`) = chunked on-board FFT
   spectrum frames, 16-byte spectrum header + planar CH0/CH1 `uint16` dBFS
-  magnitudes, up to 1072-byte datagram.
+  magnitudes + planar CH1-CH0 int16 phase (0.01°), up to 192 bins/channel and
+  1200-byte datagram; protocol v8 magnitude-only chunks remain accepted by
+  the host for compatibility.
 - **On-board analyzer:** `spectrum_analysis.c/h` computes 1024/2048/4096-point
   windowed real FFT (default 4096 Hann), removes DC, averages linear amplitude
   exponentially (1-64, default 4), emits at 1-50 fps (default 15) using window
@@ -33,9 +35,9 @@
 - **PA4 test tone:** DAC1_OUT1 via `sig_gen` (table + TIM6 + DMA1 Stream 5), off
   by default; 1 Hz-31.25 kHz, used for common-tone simultaneous-sampling checks.
 - **Host:** Python standard-library core/CLI (`spectrum_client.py`,
-  `spectrum_math.py`, protocol v7+v8) plus Windows 11 PySide6 desktop spectrum
-  GUI under `host/stm32daq/gui/spectrum_window.py`/`spectrum_app.py`, launched
-  with `daq spectrum` or `python -m stm32daq.gui.spectrum_app`.
+  `spectrum_math.py`, `spectrum_traces.py`, protocol v7/v8/v9) plus Windows 11 PySide6 desktop spectrum
+  GUI under `host/stm32spectrum/gui/spectrum_window.py`/`spectrum_app.py`, launched
+  with `stm32-spectrum spectrum` or `python -m stm32spectrum.gui.spectrum_app`.
 
 ## Hardware facts
 
@@ -78,8 +80,8 @@ python -m pytest host\tests -q
 python tools\udp_receiver.py --data-port 5002 --seconds 10
 python tools\spectrum_check.py --data-port 5002 --seconds 5
 # Windows 11 desktop spectrum GUI (needs host[gui]); takes the data-port PID lock
-python -m stm32daq.gui.spectrum_app --board 192.168.1.60 --data-port 5002
-# or, after installing the host package: daq spectrum --data-port 5002
+python -m stm32spectrum.gui.spectrum_app --board 192.168.1.60 --data-port 5002
+# or, after installing the host package: stm32-spectrum spectrum --data-port 5002
 ```
 
 CMake caches `DAQ_BOARD_IP`; pass `-BoardIp` explicitly when changing address.
@@ -90,7 +92,7 @@ Default is `192.168.1.60` (`0xC0A8013C`).
 - C11, ST HAL, no dynamic allocation, no blocking delays in `App_Loop()`.
 - `App_Loop()` polls LwIP and drains up to 16 spectrum blocks per pass: raw mode
   calls `Net_SendBlock()` (v7), spectrum mode feeds `SpectrumAnalysis_FeedBlock()`
-  and sends completed frames with `Net_SendSpectrumFrame()` (v8 chunks). Keep it
+  and sends completed frames with `Net_SendSpectrumFrame()` (v9 chunks). Keep it
   non-blocking; never call analysis/FFT from a DMA callback.
 - Analyzer config lives in `spectrum_analysis.c/h`; keep `FORMAT`/`FFT`/`WINDOW`/
   `AVG`/`FPS` refused while streaming (`ERR ... BUSY`) and keep `HELLO`/`STATUS`
@@ -141,18 +143,20 @@ Default is `192.168.1.60` (`0xC0A8013C`).
 - `tools/spectrum_check.py`: validates rate/CRC and estimates CH0/CH1 lag using
   a common PA4 tone (`--no-setup` for external tone; default `--board 192.168.1.60`);
   raw format expected.
-- Host `protocol.py` handles only v7 raw and v8 spectrum packets plus `HELLO`;
-  `spectrum_client.py` reassembles v8 chunks and exposes `SpectrumFrame`;
-  `spectrum_math.py` decodes dBFS and estimates peak/THD without Qt;
-  `cli.py` provides spectrum-only `daq spectrum/info/status/rate/sig/config`.
-  Keep core standard-library-only; Qt stays behind `stm32daq.gui`/`[gui]`.
-  The spectrum GUI uses `daq spectrum` and holds the UDP data-port PID lock.
+- `stm32spectrum/protocol.py` handles v7 raw, v8 magnitude and v9 magnitude+phase
+  spectrum packets plus `HELLO`; `spectrum_client.py` reassembles v8/v9 chunks
+  and exposes `SpectrumFrame` (optional `phase_centideg`); `spectrum_math.py`
+  decodes dBFS and estimates peak/THD without Qt; `spectrum_traces.py` provides
+  marker interpolation/deltas and hold/average trace accumulators.
+- `cli.py` provides spectrum-only `stm32-spectrum spectrum/info/status/rate/sig/config`.
+  Keep core standard-library-only; Qt stays behind `stm32spectrum.gui`/`[gui]`.
+  The spectrum GUI uses `stm32-spectrum spectrum` and holds the UDP data-port PID lock.
 - For the common-tone skew proof, wire **PA4 (DAC1_OUT1) to both A0 (PA3) and
   A1 (PC0)**; expect skew near 0 µs (limit ±1 µs) and correlation near 1.
 - Host core (`protocol`, `spectrum_client`, `spectrum_math`, `pidlock`, `cli`)
-  is standard library only; Qt lives behind `stm32daq.gui`/`[gui]`. Only one
+  is standard library only; Qt lives behind `stm32spectrum.gui`/`[gui]`. Only one
   process may own the UDP data port (PID lock).
-- `host/packaging` builds `STM32-Spectrum.exe` (spectrum GUI) and `daq.exe`
+- `host/packaging` builds `STM32-Spectrum.exe` (spectrum GUI) and `stm32-spectrum-cli.exe`
   (CLI); the release artifact is `STM32-Spectrum-<version>-win64.zip`.
 - Host defaults to board `192.168.1.60`; use `--board 192.168.1.50` explicitly
   for an STM32-DAQ board on the same LAN.
@@ -169,11 +173,11 @@ A firmware change is done only after:
 5. `python tools\spectrum_check.py --data-port 5002 --seconds 5` passes
    (needs PA4→A0/A1 wiring; for 1 MSPS test `RATE 1000000` first, optionally
    `--tone-hz 31250`).
-6. On-board FFT: with `FORMAT SPECTRUM` and PA4 tone, verify v8 chunks/frames
+6. On-board FFT: with `FORMAT SPECTRUM` and PA4 tone, verify v9 chunks/frames
    at 100 kSPS and 1 MSPS (peak frequency within one bin, dBFS calibrated,
-   CH0/CH1 match, 0 board drops), then restore/verify `FORMAT RAW` v7.
-7. `python -m pytest host\tests` passes for host changes (includes v8
-   protocol/reassembly/client/math and offscreen PySide6 GUI tests); run
+   CH0/CH1 match, phase near 0°, 0 board drops), then restore/verify `FORMAT RAW` v7.
+7. `python -m pytest host\tests` passes for host changes (includes v7/v8/v9
+   protocol, reassembly/client, trace/marker math and offscreen PySide6 GUI tests); run
    OpenSpec validation (`openspec validate --specs --strict`) after spec/doc
    changes.
 
@@ -188,10 +192,10 @@ DAQBoard.ioc              CubeMX hardware source (clock, pins, DAC/TIM6, LwIP)
 scripts/                  build/flash/monitor/debug/probe/cubemx/package
 tools/                    udp_receiver.py, spectrum_check.py (raw v7)
 host/                     Python host core/CLI/GUI + tests (spectrum-only)
-  stm32daq/protocol.py, spectrum_client.py, spectrum_math.py
-  stm32daq/cli.py         spectrum-only CLI
-  stm32daq/gui/spectrum_window.py, spectrum_app.py  PySide6 spectrum GUI
-  stm32daq/pidlock.py, paths.py  data-port PID lock
+  stm32spectrum/protocol.py, spectrum_client.py, spectrum_math.py, spectrum_traces.py
+  stm32spectrum/cli.py         spectrum-only CLI
+  stm32spectrum/gui/spectrum_window.py, spectrum_app.py  PySide6 spectrum GUI
+  stm32spectrum/pidlock.py, paths.py  data-port PID lock
   packaging/              PyInstaller specs + portable Windows release builder
 docs/                     spectrum docs (plan, roadmap, protocol, ADC, pinout, boards)
 openspec/                 spectrum specs + change archive

@@ -131,7 +131,7 @@ def main() -> int:
         identity, names = hello
         print(f"device: {identity}")
         fields = hello_fields(identity)
-        if fields.get("proto") == "8":
+        if fields.get("proto") in ("8", "9"):
             print("format: board is in spectrum (v8) mode; switching to raw (v7)")
             print(f"board: {send_command(sock, board, 'STOP')}")
             print(f"board: {send_command(sock, board, 'FORMAT RAW')}")

@@ -67,6 +67,6 @@ def build_ico(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    target = Path(__file__).with_name("stm32daq.ico")
+    target = Path(__file__).with_name("stm32spectrum.ico")
     build_ico(target)
     print(f"wrote {target} ({target.stat().st_size} bytes)")

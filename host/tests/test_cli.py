@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from stm32daq import __version__, cli, protocol as p
-from stm32daq.spectrum_client import SpectrumError
+from stm32spectrum import __version__, cli, protocol as p
+from stm32spectrum.spectrum_client import SpectrumError
 
 
 class FakeClient:
@@ -16,7 +16,7 @@ class FakeClient:
 
     def hello(self) -> p.DeviceInfo:
         return p.parse_hello(
-            "HELLO stm32-spectrum fw=1.2.0 proto=7 ch=2 frames=256 rate=100000 "
+            "HELLO stm32-spectrum fw=1.3.0 proto=7 ch=2 frames=256 rate=100000 "
             "dio=0 board=192.168.1.60 up=5s format=raw fft=4096 window=hann "
             "avg=4 fps=15 bins=2049 raw=1 spectrum=1\n"
             "CH 0 CH0 V 811\nCH 1 CH1 V 811\nCHEND"
@@ -69,13 +69,13 @@ def test_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         cli.main(["--version"])
     assert exc.value.code == 0
-    assert f"daq {__version__}" in capsys.readouterr().out
+    assert f"stm32-spectrum {__version__}" in capsys.readouterr().out
 
 
 def test_info(fake: FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["info", "--board", "192.168.1.60"]) == 0
     out = capsys.readouterr().out
-    assert "device : stm32-spectrum fw=1.2.0 proto=7" in out
+    assert "device : stm32-spectrum fw=1.3.0 proto=7" in out
     assert "board  : 192.168.1.60 channels=2 frames=256 rate=100000 Hz" in out
     assert "config : format=raw fft=4096 window=hann avg=4 fps=15 bins=2049" in out
     assert "CH0:V" in out and "CH1:V" in out

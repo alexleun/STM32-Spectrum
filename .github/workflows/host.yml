@@ -37,9 +37,9 @@ jobs:
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
-          $version = (python -c "import stm32daq; print(stm32daq.__version__)").Trim()
-          & "dist\STM32-Spectrum-$version-win64\daq.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw "daq --version failed" }
+          $version = (python -c "import stm32spectrum; print(stm32spectrum.__version__)").Trim()
+          & "dist\STM32-Spectrum-$version-win64\stm32-spectrum-cli.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "stm32-spectrum --version failed" }
           $gui = Start-Process -FilePath "dist\STM32-Spectrum-$version-win64\STM32-Spectrum.exe" -ArgumentList "--smoke", "2", "--no-connect" -Wait -PassThru
           if ($gui.ExitCode -ne 0) { throw "GUI smoke failed: $($gui.ExitCode)" }
 
