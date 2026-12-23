@@ -178,6 +178,10 @@ def assemble(dist: Path) -> Path:
         if source.exists():
             shutil.copy2(source, docs / name)
 
+    images = ROOT / "docs" / "images"
+    if images.is_dir():
+        shutil.copytree(images, docs / "images", dirs_exist_ok=True)
+
     archive = ROOT / "dist" / f"{RELEASE_NAME}.zip"
     if archive.exists():
         archive.unlink()

@@ -20,6 +20,15 @@ dual-channel acquisition and analysis path. Board IP default is
 Portable Windows host packages and source snapshots are published on the
 [GitHub Releases](https://github.com/alexleun/STM32-Spectrum/releases) page.
 
+## Screenshot
+
+![STM32-Spectrum Windows spectrum GUI](docs/images/spectrum_gui.png)
+
+*Windows 11 PySide6 GUI showing live NUCLEO-F746ZG data at 100 kSPS: dual
+CH0/CH1 spectrum with a 5 kHz PA4 test tone and marker, waterfall history,
+CH1-CH0 phase plot, marker table, readouts and the dockable Setup & Display
+panel.*
+
 ## Current status
 
 **M4 is complete and bench-verified** on the NUCLEO-F746ZG; the first public
