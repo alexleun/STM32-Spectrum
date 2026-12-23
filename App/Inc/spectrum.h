@@ -67,6 +67,50 @@ bool Spectrum_SetRate(uint32_t hz);
 const SpectrumChannelDesc *Spectrum_ChannelDescriptors(void);
 uint32_t Spectrum_GetFrameTick(void);
 
+/* Active acquisition shape (production: 2 channels, 256 frames/block). */
+uint16_t Spectrum_GetChannels(void);
+uint16_t Spectrum_GetBlockFrames(void);
+uint16_t Spectrum_GetBlockPayloadBytes(void);
+uint32_t Spectrum_GetAggregateRate(void);
+uint32_t Spectrum_GetAdcClockHz(void);
+
+#ifdef SPECTRUM_TRIAL_LIMITS
+/* Opt-in trial firmware only (SPECTRUM_TRIAL_LIMITS=1). */
+typedef enum
+{
+    SPEC_TRIAL_MODE_DUAL_SIMULT = 0,   /* 2 channels, ADC1+ADC2 simultaneous */
+    SPEC_TRIAL_MODE_DUAL_INTERL,       /* 1 channel, ADC1+ADC2 interleaved */
+    SPEC_TRIAL_MODE_TRIPLE_INTERL,     /* 1 channel, ADC1+2+3 interleaved */
+    SPEC_TRIAL_MODE_TRIPLE_SIMULT,     /* 3 channels, ADC1+2+3 simultaneous */
+} SpecTrialMode;
+
+typedef struct
+{
+    uint32_t trigger_hz;       /* TIM2 trigger rate */
+    uint32_t sample_rate_hz;   /* reported per-channel or mono aggregate rate */
+    uint32_t aggregate_hz;     /* total samples/s across active channels */
+    uint32_t adc_clock_hz;
+    uint32_t sysclk_mhz;       /* 216 -> ADC 27 MHz, 144 -> ADC 36 MHz */
+    uint16_t channels;
+    uint16_t frames_per_block; /* header frames field */
+    uint16_t payload_bytes;
+    uint8_t  resolution_bits;  /* 12, 10 or 8 */
+} SpectrumTrialInfo;
+
+bool Spectrum_TrialSetMode(uint32_t mode);
+uint32_t Spectrum_TrialGetMode(void);
+const char *Spectrum_TrialModeName(void);
+const char *Spectrum_TrialModeNameFor(uint32_t mode);
+
+bool Spectrum_TrialSetResolution(uint16_t bits);
+uint16_t Spectrum_TrialGetResolution(void);
+
+bool Spectrum_TrialSetClockMhz(uint32_t mhz);
+uint32_t Spectrum_TrialGetClockMhz(void);
+
+void Spectrum_TrialGetInfo(SpectrumTrialInfo *out);
+#endif
+
 bool Spectrum_IsRunning(void);
 bool Spectrum_HasFault(void);
 const char *Spectrum_GetFaultReason(void);

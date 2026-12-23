@@ -210,12 +210,39 @@ static uint16_t hello_build(void)
     size_t off;
     int n;
 
+#ifdef SPECTRUM_TRIAL_LIMITS
+    {
+        SpectrumTrialInfo ti;
+        Spectrum_TrialGetInfo(&ti);
+        n = snprintf(s_hello, sizeof(s_hello),
+                     "HELLO stm32-spectrum fw=%s proto=%u ch=%u frames=%u rate=%lu "
+                     "dio=0 board=%s up=%lus format=%s fft=%u window=%s avg=%u fps=%u "
+                     "bins=%u raw=1 spectrum=1 trial=1 mode=%s clk=%lu adc_clk=%lu "
+                     "res=%u agg_rate=%lu",
+                     NET_FIRMWARE_VERSION, proto,
+                     channels, (unsigned)Spectrum_GetBlockFrames(),
+                     (unsigned long)App_GetRate(),
+                     ip4addr_ntoa(netif_ip4_addr(&gnetif)),
+                     (unsigned long)(HAL_GetTick() / 1000u),
+                     SpectrumAnalysis_FormatName(fmt),
+                     (unsigned)SpectrumAnalysis_FftSize(),
+                     SpectrumAnalysis_WindowName(SpectrumAnalysis_Window()),
+                     (unsigned)SpectrumAnalysis_Avg(),
+                     (unsigned)SpectrumAnalysis_Fps(),
+                     (unsigned)SpectrumAnalysis_Bins(),
+                     Spectrum_TrialModeName(),
+                     (unsigned long)ti.sysclk_mhz,
+                     (unsigned long)ti.adc_clock_hz,
+                     (unsigned)ti.resolution_bits,
+                     (unsigned long)ti.aggregate_hz);
+    }
+#else
     n = snprintf(s_hello, sizeof(s_hello),
                  "HELLO stm32-spectrum fw=%s proto=%u ch=%u frames=%u rate=%lu "
                  "dio=0 board=%s up=%lus format=%s fft=%u window=%s avg=%u fps=%u "
                  "bins=%u raw=1 spectrum=1",
                  NET_FIRMWARE_VERSION, proto,
-                 channels, (unsigned)SPEC_BLOCK_FRAMES,
+                 channels, (unsigned)Spectrum_GetBlockFrames(),
                  (unsigned long)App_GetRate(),
                  ip4addr_ntoa(netif_ip4_addr(&gnetif)),
                  (unsigned long)(HAL_GetTick() / 1000u),
@@ -225,6 +252,7 @@ static uint16_t hello_build(void)
                  (unsigned)SpectrumAnalysis_Avg(),
                  (unsigned)SpectrumAnalysis_Fps(),
                  (unsigned)SpectrumAnalysis_Bins());
+#endif
     if (n < 0)
     {
         s_hello[0] = '\0';
@@ -407,9 +435,9 @@ void Net_SendBlock(const SpecBlock *block)
     header.sequence = s_sequence;
     header.timestamp_ms = block->timestamp_ms;
     header.sample_rate_hz = App_GetRate();
-    header.channels = SPEC_CHANNELS;
-    header.frames = SPEC_BLOCK_FRAMES;
-    header.payload_bytes = (uint16_t)sizeof(block->samples);
+    header.channels = Spectrum_GetChannels();
+    header.frames = Spectrum_GetBlockFrames();
+    header.payload_bytes = Spectrum_GetBlockPayloadBytes();
     header.crc16 = crc16_ccitt((const uint8_t *)block->samples,
                                (uint32_t)header.payload_bytes);
     header.sync_tick = block->sync_tick;
@@ -576,12 +604,61 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         s_streaming = false;
         send_reply(addr, port, "OK STOP");
     }
+    else if (strcasecmp(cmd, "RESET") == 0)
+    {
+        App_ResetStats();
+        Net_ResetStats();
+        send_reply(addr, port, "OK RESET");
+    }
     else if (strcasecmp(cmd, "STATUS") == 0)
     {
         SpecStats a;
-        char reply[512];
+        char reply[768];
         Spectrum_GetStats(&a);
         const SaFormat fmt = SpectrumAnalysis_Format();
+#ifdef SPECTRUM_TRIAL_LIMITS
+        {
+            SpectrumTrialInfo ti;
+            Spectrum_TrialGetInfo(&ti);
+            (void)snprintf(reply, sizeof(reply),
+                           "STATUS link=%s stream=%s tx=%lu skip=%lu "
+                           "test_skip=%lu pbuf_alloc_fail=%lu udp_send_fail=%lu "
+                           "link_unavailable=%lu channels=%u frames=%u payload=%u "
+                           "rate=%lu port=%u tick=%lu fault=%s "
+                           "acq_drop=%lu acq_err=%lu format=%s fft=%u window=%s "
+                           "avg=%u fps=%u bins=%u trial=1 mode=%s clk=%lu adc_clk=%lu "
+                           "res=%u trigger=%lu agg_rate=%lu",
+                           Net_IsLinkUp() ? "up" : "down",
+                           Net_IsStreaming() ? "on" : "off",
+                           (unsigned long)s_tx_packets,
+                           (unsigned long)s_skipped,
+                           (unsigned long)s_test_skip,
+                           (unsigned long)s_pbuf_alloc_fail,
+                           (unsigned long)s_udp_send_fail,
+                           (unsigned long)s_link_unavailable,
+                           (unsigned)App_GetChannels(),
+                           (unsigned)Spectrum_GetBlockFrames(),
+                           (unsigned)Spectrum_GetBlockPayloadBytes(),
+                           (unsigned long)App_GetRate(),
+                           (unsigned)s_dest_port,
+                           (unsigned long)Spectrum_GetFrameTick(),
+                           net_fault_name(),
+                           (unsigned long)a.dropped,
+                           (unsigned long)a.dma_errors,
+                           SpectrumAnalysis_FormatName(fmt),
+                           (unsigned)SpectrumAnalysis_FftSize(),
+                           SpectrumAnalysis_WindowName(SpectrumAnalysis_Window()),
+                           (unsigned)SpectrumAnalysis_Avg(),
+                           (unsigned)SpectrumAnalysis_Fps(),
+                           (unsigned)SpectrumAnalysis_Bins(),
+                           Spectrum_TrialModeName(),
+                           (unsigned long)ti.sysclk_mhz,
+                           (unsigned long)ti.adc_clock_hz,
+                           (unsigned)ti.resolution_bits,
+                           (unsigned long)ti.trigger_hz,
+                           (unsigned long)ti.aggregate_hz);
+        }
+#else
         (void)snprintf(reply, sizeof(reply),
                        "STATUS link=%s stream=%s tx=%lu skip=%lu "
                        "test_skip=%lu pbuf_alloc_fail=%lu udp_send_fail=%lu "
@@ -610,6 +687,7 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                        (unsigned)SpectrumAnalysis_Avg(),
                        (unsigned)SpectrumAnalysis_Fps(),
                        (unsigned)SpectrumAnalysis_Bins());
+#endif
         send_reply(addr, port, reply);
     }
     else if ((strcasecmp(cmd, "HELLO") == 0) || (strcasecmp(cmd, "INFO") == 0))
@@ -636,7 +714,11 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         }
         else if (!valid || !App_SetRate(hz))
         {
+#ifdef SPECTRUM_TRIAL_LIMITS
+            send_reply(addr, port, "ERR RATE (trial: valid rate for active mode)");
+#else
             send_reply(addr, port, "ERR RATE (100000, 200000, 500000, 1000000)");
+#endif
         }
         else
         {
@@ -686,6 +768,12 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             {
                 (void)snprintf(reply, sizeof(reply), "ERR FORMAT BUSY");
             }
+#ifdef SPECTRUM_TRIAL_LIMITS
+            else if ((fmt == SA_FORMAT_SPECTRUM) && (App_GetChannels() > 2u))
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR FORMAT (not triple_simul)");
+            }
+#endif
             else
             {
                 (void)SpectrumAnalysis_SetFormat(fmt);
@@ -821,6 +909,117 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         }
         send_reply(addr, port, reply);
     }
+#ifdef SPECTRUM_TRIAL_LIMITS
+    else if ((strcasecmp(cmd, "ADCMODE") == 0) ||
+             (strncasecmp(cmd, "ADCMODE ", 8u) == 0))
+    {
+        char reply[96];
+        if (strcasecmp(cmd, "ADCMODE") == 0)
+        {
+            (void)snprintf(reply, sizeof(reply), "OK ADCMODE %s",
+                           App_TrialModeName());
+        }
+        else
+        {
+            const char *arg = cmd + 8;
+            while ((*arg == ' ') || (*arg == '\t')) arg++;
+            uint32_t mode = 0xFFFFFFFFu;
+            if (strcasecmp(arg, "dual") == 0) mode = SPEC_TRIAL_MODE_DUAL_SIMULT;
+            else if (strcasecmp(arg, "dual_interl") == 0) mode = SPEC_TRIAL_MODE_DUAL_INTERL;
+            else if (strcasecmp(arg, "triple_interl") == 0) mode = SPEC_TRIAL_MODE_TRIPLE_INTERL;
+            else if (strcasecmp(arg, "triple_simul") == 0) mode = SPEC_TRIAL_MODE_TRIPLE_SIMULT;
+
+            if (mode == 0xFFFFFFFFu)
+            {
+                (void)snprintf(reply, sizeof(reply),
+                               "ERR ADCMODE (dual|dual_interl|triple_interl|triple_simul)");
+            }
+            else if (s_streaming)
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR ADCMODE BUSY");
+            }
+            else if (!App_TrialSetMode(mode))
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR ADCMODE apply failed");
+            }
+            else
+            {
+                (void)snprintf(reply, sizeof(reply), "OK ADCMODE %s",
+                               App_TrialModeName());
+            }
+        }
+        send_reply(addr, port, reply);
+    }
+    else if ((strcasecmp(cmd, "CLOCK") == 0) ||
+             (strncasecmp(cmd, "CLOCK ", 6u) == 0))
+    {
+        char reply[80];
+        if (strcasecmp(cmd, "CLOCK") == 0)
+        {
+            (void)snprintf(reply, sizeof(reply), "OK CLOCK %lu",
+                           (unsigned long)App_TrialGetClockMhz());
+        }
+        else
+        {
+            const char *arg = cmd + 6;
+            while ((*arg == ' ') || (*arg == '\t')) arg++;
+            uint32_t mhz = 0u;
+            if (!Num_ParseU32(arg, &mhz) || ((mhz != 144u) && (mhz != 216u)))
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR CLOCK (144|216)");
+            }
+            else if (s_streaming)
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR CLOCK BUSY");
+            }
+            else if (!App_TrialSetClockMhz(mhz))
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR CLOCK apply failed");
+            }
+            else
+            {
+                (void)snprintf(reply, sizeof(reply), "OK CLOCK %lu",
+                               (unsigned long)App_TrialGetClockMhz());
+            }
+        }
+        send_reply(addr, port, reply);
+    }
+    else if ((strcasecmp(cmd, "RES") == 0) ||
+             (strncasecmp(cmd, "RES ", 4u) == 0))
+    {
+        char reply[64];
+        if (strcasecmp(cmd, "RES") == 0)
+        {
+            (void)snprintf(reply, sizeof(reply), "OK RES %u",
+                           (unsigned)App_TrialGetResolution());
+        }
+        else
+        {
+            const char *arg = cmd + 4;
+            while ((*arg == ' ') || (*arg == '\t')) arg++;
+            uint32_t bits = 0u;
+            if (!Num_ParseU32(arg, &bits) ||
+                ((bits != 12u) && (bits != 10u) && (bits != 8u)))
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR RES (12|10|8)");
+            }
+            else if (s_streaming)
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR RES BUSY");
+            }
+            else if (!App_TrialSetResolution((uint16_t)bits))
+            {
+                (void)snprintf(reply, sizeof(reply), "ERR RES apply failed");
+            }
+            else
+            {
+                (void)snprintf(reply, sizeof(reply), "OK RES %u",
+                               (unsigned)App_TrialGetResolution());
+            }
+        }
+        send_reply(addr, port, reply);
+    }
+#endif
     else if ((strcasecmp(cmd, "SIG") == 0) ||
              (strncasecmp(cmd, "SIG ", 4u) == 0))
     {

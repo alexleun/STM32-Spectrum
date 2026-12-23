@@ -53,7 +53,32 @@ ADC clock (≤36 MHz limit). 12-bit conversion is 12 cycles plus sampling time:
   2 MB/s at 500 kSPS, 4 MB/s at 1 MSPS. Block size must keep a UDP datagram
   below the 1500-byte Ethernet MTU (256 frames = 1024 B payload).
 
-### Input analog front end (M5)
+### ADC physical-limit trial findings (2026-12-23, trial-only build)
+
+Opt-in `SPECTRUM_TRIAL_LIMITS=1` mode measured on the trial NUCLEO board
+(`docs/adc_limit_trial/RESULTS.md`):
+
+- **12-bit per-ADC max:** 36 MHz ADC clock (144 MHz SYSCLK/72 MHz APB2/div2)
+  gives 2.4 MSPS per ADC; `RATE 2700000` is rejected at 12-bit. 10-bit at the
+  same clock accepts 2.6667 MSPS (nearest TIM2 period), not 2.7 MSPS 12-bit.
+- **Raw path bottleneck:** with 1024-byte raw v7 packets the cooperative loop /
+  LwIP ceiling is ~4–5 kpps (~1.0 MSPS/ch clean; 1.2–2.4 MSPS/ch drop). This is
+  a firmware/loop limit before the 100 Mbps line rate.
+- **Single-channel interleaved + on-board FFT/decimation:** ADC1+2 dual
+  interleaved and ADC1+2+3 triple interleaved work; with FFT 1024, 3.6 MSPS
+  (27 MHz) and 5.4 MSPS (27 MHz) run at ~15 fps with negligible drops, 4.8 MSPS
+  (36 MHz) is near-clean, and 7.2 MSPS (36 MHz/144 MHz CPU) is CPU/loop-limited.
+- **Triple regular simultaneous:** 3-channel mode works (`channels=3,
+  frames=168`, payload 1008 B); at 1.8 MSPS/ch raw it exceeds the loop/LAN
+  budget and drops.
+- Signal-based ordering/spur/ENOB/response checks and the optional out-of-spec
+  overclock remain pending.
+
+### Input analog front end (M5) — suspended
+
+Status: **suspended 2026-12-23** (hardware development deferred; current focus
+is the ADC/board physical-limit trial in
+[docs/adc_limit_trial/README.md](adc_limit_trial/README.md)).
 
 Raw NUCLEO pins are 0-3.3 V unipolar with no buffer, anti-alias filter or
 protection. A real spectrum analyzer needs AC coupling/biasing (~1.65 V),
@@ -98,8 +123,11 @@ renders results:
   on-board windowed FFT/averaging/dBFS, protocol v9 with phase, Windows 11
   PySide6 GUI; raw v7 remains the selectable boot default. Bench evidence is
   recorded in the archive and README/RELEASE_NOTES.
-- **M5 — Analog front end:** buffered/AC-coupled/anti-aliased input board or
-  breadboard prototype; measure bandwidth, noise, SFDR/ENOB, aliasing.
+- **M5 — Analog front end:** **suspended** (2026-12-23); hardware prototype,
+  protection/anti-alias front end and characterization are deferred.
+- **ADC physical-limit trial (M6 candidate):** planning; dual-channel ceiling
+  at 27/36 MHz ADC clock, ADC1+ADC2+ADC3 triple modes, 2.7 MHz claim and
+  transport/CPU limits. See [docs/adc_limit_trial/PLAN.md](adc_limit_trial/PLAN.md).
 
 ## 4. Key design decisions
 

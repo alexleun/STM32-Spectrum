@@ -90,6 +90,42 @@ low-impedance source (PA4 jumper works on the bench).
   phase 0.0° at 100 kSPS and 1 MSPS, 2049 phase bins, 0 drops/invalid/lost;
   build RAM 234,336 B (71.51%), FLASH 80,656 B (7.69%).
 
+### ADC physical-limit trial (trial-only build, 2026-12-23)
+
+A separate `-Trial` build (`SPECTRUM_TRIAL_LIMITS=1`, board `192.168.1.61`,
+COM7) adds extended rates, the 144 MHz SYSCLK / 36 MHz ADC clock profile,
+10/8-bit resolution, single-channel dual/triple interleaved and 3-channel
+triple simultaneous modes, plus trial-only `ADCMODE`/`CLOCK`/`RES` commands
+and telemetry. Production defaults are unchanged.
+
+Measured summary (details in
+[docs/adc_limit_trial/RESULTS.md](adc_limit_trial/RESULTS.md)):
+
+- 12-bit 36 MHz ADC clock = 2.4 MSPS/ADC; raw v7 saturates at ~4–5 kpps
+  (~1.0 MSPS/ch clean); on-board FFT/decimation is the usable high-rate path.
+- Single-channel interleaved + FFT 1024: 3.6 MSPS dual (27 MHz) and 5.4 MSPS
+  triple (27 MHz) run at ~15 fps with negligible drops; 4.8 MSPS dual (36 MHz)
+  and 2.4 MSPS dual (36 MHz) are near-clean with loop drain 64; 7.2 MSPS
+  (36 MHz, 144 MHz CPU) drops due to CPU/loop, not ADC.
+- `RATE 2700000` rejected at 12-bit; 10-bit accepts actual 2.6667 MSPS.
+- Triple regular simultaneous works as `channels=3 frames=168` (1008 B) at low
+  rate; high-rate raw exceeds loop/LAN budget. Signal-based ordering/spur/ENOB
+  and optional 54 MHz ADC overclock remain pending.
+
+### HF single-channel firmware variant (`build.cmd -Hf`)
+
+`SPECTRUM_HF_SINGLE` (also enabling trial mode support) boots directly into
+single-channel ADC1+ADC2+ADC3 triple-interleaved acquisition at 5.4 MSPS
+(27 MHz ADC clock, 2.7 MHz Nyquist), on-board spectrum v9 with FFT 1024,
+Hann/avg 4/fps 15, while keeping the production dual-channel `STM32_Spectrum`
+defaults unchanged. `dual_interl` 3.6/4.8 MSPS and experimental `triple_interl`
+7.2 MSPS (36 MHz ADC clock / 144 MHz SYSCLK) profiles remain selectable through
+the HF GUI/CLI commands; the HF GUI is launched with `stm32-spectrum hf` or
+`STM32-Spectrum-HF.exe`. The HF GUI displays CH0 only (no CH1/phase/diff/ratio),
+formats frequency readouts automatically in Hz/kHz/MHz, supports marker row
+selection and individual deletion, and provides a `CH0 live` toggle to hide the
+live trace while viewing Max/Min/Average traces.
+
 ## PA4 test signal generator
 
 | Item | Value |

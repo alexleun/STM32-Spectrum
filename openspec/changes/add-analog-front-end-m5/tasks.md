@@ -1,5 +1,8 @@
 # Tasks
 
+> Status: **SUSPENDED (2026-12-23)** — hardware development deferred; do not
+> apply tasks 2.x/3.x until this change is reopened.
+
 ## 1. Document requirements, topology and BOM
 
 - [x] 1.1 Create `docs/AFE_M5.md` with the per-channel schematic/topology (connector, range/coupling, protection, bias, buffer, 4th-order anti-alias filter, ADC drive, decoupling), starter BOM and breadboard wiring/test-point notes.

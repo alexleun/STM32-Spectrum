@@ -16,6 +16,10 @@ param(
 
     [string]$StlinkSn = '',
 
+    [switch]$Trial,
+
+    [switch]$Hf,
+
     [switch]$MbedOnly
 )
 
@@ -28,11 +32,11 @@ $bin      = Join-Path $BuildDir 'STM32_Spectrum.bin'
 
 if ($BoardIp) {
     Write-Host "Rebuilding for board IP $BoardIp ..."
-    & "$PSScriptRoot\build.ps1" -Config $Config -BoardIp $BoardIp
+    & "$PSScriptRoot\build.ps1" -Config $Config -BoardIp $BoardIp -Trial:$Trial -Hf:$Hf
 }
-elseif (-not (Test-Path $elf)) {
+elseif ($Trial -or $Hf -or -not (Test-Path $elf)) {
     Write-Host "Firmware not built yet; building $Config ..."
-    & "$PSScriptRoot\build.ps1" -Config $Config
+    & "$PSScriptRoot\build.ps1" -Config $Config -Trial:$Trial -Hf:$Hf
 }
 
 function Invoke-MbedFlash {

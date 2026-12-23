@@ -25,16 +25,52 @@ Open-source spectrum-analyzer project on NUCLEO-F746ZG (STM32F746ZGT6). See
   markers, hold/average traces, waterfall/phase plots, CSV/PNG export). Raw v7
   remains the boot default.
 
-## Next backlog
+## Active trial
 
-### M5 — Analog front end — planned
+### ADC physical-limit trial — archived; HF single-channel follow-up implemented
 
-Design/breadboard AC-coupled or bipolar input conditioning: mid-rail bias,
-low-impedance op-amp buffer, anti-alias low-pass filter below Nyquist, input
-attenuation/protection, clean grounding. Characterize noise, bandwidth,
-SFDR/ENOB, aliasing and amplitude calibration (VREFINT). Requirements,
-breadboard topology/BOM and test plan: [docs/AFE_M5.md](AFE_M5.md); hardware
-tasks are tracked in the active OpenSpec change `add-analog-front-end-m5`.
+Investigate the NUCLEO-F746ZG acquisition/ADC ceiling: test the current 27 MHz
+ADC clock up to 1.8 MSPS/ch, a legal 36 MHz ADC clock profile up to 2.4 MSPS/ch,
+and ADC1+ADC2+ADC3 triple regular-simultaneous/interleaved modes (theoretical
+7.2 MSPS aggregate). Plan and results:
+[docs/adc_limit_trial/README.md](adc_limit_trial/README.md),
+[PLAN.md](adc_limit_trial/PLAN.md), [RESULTS.md](adc_limit_trial/RESULTS.md);
+tracked in the OpenSpec change `trial-adc-physical-limits`.
+
+First results (trial board `TRIAL-01`, `.61`, trial build; OpenSpec change
+archived as `2026-12-23-trial-adc-physical-limits`):
+- 12-bit per-ADC verdict: 2.4 MSPS at 36 MHz (144 MHz SYSCLK/72 MHz APB2/div2);
+  2.7 MSPS is rejected at 12-bit and only reachable at 10-bit (~2.6667 MSPS).
+- Raw v7 saturates at ~4–5 kpps (~1.0 MSPS/ch clean; ≥1.2 MSPS/ch drops);
+  on-board FFT/decimation is the usable high-rate path.
+- Single-channel interleaved + FFT 1024 runs cleanly at 3.6 MSPS (dual, 27 MHz)
+  and 5.4 MSPS (triple, 27 MHz); 4.8 MSPS (dual, 36 MHz) and 2.4 MSPS dual show
+  only tens of drops / 2 s with drain 64; 7.2 MSPS/144 MHz is CPU/loop-limited.
+- Remaining: signal-generator/wiring checks for ordering/spurs/ENOB/response,
+  optional overclock experiment, and production decision. Production firmware
+  defaults stay unchanged.
+
+### Single-channel high-frequency mode + HF GUI — implemented and archived
+
+Promote single-channel maximum-SPS operation into a dedicated HF firmware
+variant (`build.cmd -Hf`, `SPECTRUM_HF_SINGLE`) and a cloned single-channel
+High-Frequency GUI (`stm32-spectrum hf`, `STM32-Spectrum-HF.exe`) with CH0-only
+spectrum/waterfall/markers and frequency range up to 2700 kHz at 5.4 MSPS
+(3600 kHz at experimental 7.2 MSPS). Auto Hz/kHz/MHz readouts, selectable
+marker deletion and the HF `CH0 live` toggle were added afterward. Tracked in
+archived changes `2026-12-23-add-single-channel-hf-gui` and
+`2026-12-23-refine-spectrum-gui-usability`; production firmware/GUI defaults
+remain unchanged.
+
+## Suspended
+
+### M5 — Analog front end — suspended (hardware development)
+
+Status: **suspended 2026-12-23** because it depends on hardware prototype
+assembly and characterization. Requirements, breadboard topology/BOM and test
+plan remain in [docs/AFE_M5.md](AFE_M5.md); the active OpenSpec change
+`add-analog-front-end-m5` is parked at 3/11 tasks (documentation done, hardware
+tasks deferred) until reopened.
 
 ### Optional future
 External trigger/clock input, sweep/peak-hold, harmonic/distortion analysis,

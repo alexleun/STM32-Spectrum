@@ -7,6 +7,27 @@ listed alongside each release.
 
 ## [Unreleased]
 
+### Added
+- Single-channel High-Frequency firmware variant (`build.cmd -Hf` /
+  `SPECTRUM_HF_SINGLE`): default 5.4 MSPS ADC1+2+3 triple-interleaved /
+  2.7 MHz Nyquist spectrum with FFT 1024; 3.6/4.8 MSPS dual-interleaved
+  fallbacks and experimental 7.2 MSPS / 3.6 MHz profile.
+- Cloned single-channel High-Frequency PySide6 GUI (`stm32-spectrum hf`,
+  `STM32-Spectrum-HF.exe`) with CH0-only spectrum/waterfall/markers, kHz
+  marker table, in-plot marker labels, dynamic frequency range up to Nyquist
+  (2700/3600 kHz) and CSV/PNG export.
+- Frequency readouts/marker table/cursor/peak labels auto-select Hz / kHz / MHz
+  units across both GUIs.
+- HF GUI `CH0 live` toggle allows hiding the live CH0 trace so only Max/Min/
+  Average traces remain visible.
+- Production GUI fixes: dynamic frequency spin limits, keyboard entry, in-plot
+  marker label anchoring and range-limited Peak Marker.
+- Marker table supports selecting a marker row, deleting only that marker via
+  the Delete marker button or Delete key, and highlights the selected marker.
+
+### Changed
+- Host v8/v9 decoder accepts extended trial/HF sample rates; test updated.
+
 ## [0.3.0] - 2026-12-22
 
 First public release: firmware **1.3.0** and host package **0.3.0**.

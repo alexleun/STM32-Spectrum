@@ -66,6 +66,15 @@ target_compile_definitions(${APP_TARGET} PRIVATE
     DAQ_BOARD_IP=${DAQ_BOARD_IP}
 )
 
+option(SPECTRUM_TRIAL_LIMITS "Enable experimental ADC physical-limit trial modes" OFF)
+option(SPECTRUM_HF_SINGLE "Build single-channel high-frequency (max SPS) firmware variant" OFF)
+if(SPECTRUM_TRIAL_LIMITS OR SPECTRUM_HF_SINGLE)
+    target_compile_definitions(${APP_TARGET} PRIVATE SPECTRUM_TRIAL_LIMITS=1)
+endif()
+if(SPECTRUM_HF_SINGLE)
+    target_compile_definitions(${APP_TARGET} PRIVATE SPECTRUM_HF_SINGLE=1)
+endif()
+
 target_compile_options(${APP_TARGET} PRIVATE
     -Wall
     -Wextra

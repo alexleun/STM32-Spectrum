@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -82,6 +82,20 @@ SPANS = (
 PHASE_FLOOR_DB = -100.0
 
 
+def format_frequency_hz(freq_hz: float, *, signed: bool = False) -> str:
+    """Format a frequency with an automatic Hz / kHz / MHz unit."""
+    magnitude = abs(float(freq_hz))
+    if magnitude >= 1_000_000.0:
+        scale, unit, decimals = 1_000_000.0, "MHz", 3
+    elif magnitude >= 1_000.0:
+        scale, unit, decimals = 1_000.0, "kHz", 3
+    else:
+        scale, unit, decimals = 1.0, "Hz", 1
+    value = float(freq_hz) / scale
+    prefix = "+" if signed and value > 0 else ""
+    return f"{prefix}{value:.{decimals}f} {unit}"
+
+
 class SpectrumWindow(QMainWindow):
     def __init__(
         self,
@@ -120,6 +134,7 @@ class SpectrumWindow(QMainWindow):
         self._markers: list[dict] = []
         self._marker_graphics: list[tuple[pg.InfiniteLine, pg.TextItem]] = []
         self._marker_readings: list[MarkerReading] = []
+        self._selected_marker_index: int | None = None
         self._cursor_freq_hz: float | None = None
 
         self._build_ui()
@@ -154,6 +169,9 @@ class SpectrumWindow(QMainWindow):
         self.rate_combo = QComboBox()
         for rate in SPECTRUM_RATES:
             self.rate_combo.addItem(f"{rate // 1000} kSPS", rate)
+        self.rate_combo.setToolTip(
+            "Per-channel sample rate; Nyquist/Full span = rate / 2 (1 MSPS = 2 MSPS aggregate for 2 channels)"
+        )
         self.fft_combo = QComboBox()
         for size in SPECTRUM_FFT_SIZES:
             self.fft_combo.addItem(str(size), size)
@@ -209,12 +227,14 @@ class SpectrumWindow(QMainWindow):
         self.freq_start_spin.setDecimals(2)
         self.freq_start_spin.setSingleStep(1.0)
         self.freq_start_spin.setSuffix(" kHz")
+        self.freq_start_spin.setKeyboardTracking(False)
         self.freq_start_spin.setValue(0.0)
         self.freq_stop_spin = QDoubleSpinBox()
         self.freq_stop_spin.setRange(0.0, 500.0)
         self.freq_stop_spin.setDecimals(2)
         self.freq_stop_spin.setSingleStep(1.0)
         self.freq_stop_spin.setSuffix(" kHz")
+        self.freq_stop_spin.setKeyboardTracking(False)
         self.freq_stop_spin.setValue(self._nyquist_khz())
         self.full_span_btn = QPushButton("Full span")
         self.full_span_btn.setToolTip("Set frequency range to 0 .. current Nyquist")
@@ -250,6 +270,12 @@ class SpectrumWindow(QMainWindow):
         self.marker_click_check.setChecked(False)
         self.clear_markers_btn = QPushButton("Clear markers")
         self.clear_markers_btn.clicked.connect(self._clear_markers)
+        self.delete_marker_btn = QPushButton("Delete marker")
+        self.delete_marker_btn.setEnabled(False)
+        self.delete_marker_btn.setToolTip(
+            "Delete the marker selected in the marker table (or press Delete)"
+        )
+        self.delete_marker_btn.clicked.connect(self._delete_selected_marker)
 
         self.show_spectrum_check = QCheckBox("Spectrum view")
         self.show_spectrum_check.setChecked(True)
@@ -325,7 +351,8 @@ class SpectrumWindow(QMainWindow):
         markers_grid = QGridLayout(markers_group)
         markers_grid.addWidget(self.peak_marker_btn, 0, 0)
         markers_grid.addWidget(self.marker_click_check, 0, 1)
-        markers_grid.addWidget(self.clear_markers_btn, 1, 0, 1, 2)
+        markers_grid.addWidget(self.delete_marker_btn, 1, 0)
+        markers_grid.addWidget(self.clear_markers_btn, 1, 1)
         dock_layout.addWidget(markers_group)
 
         views_group = QGroupBox("Views")
@@ -422,10 +449,16 @@ class SpectrumWindow(QMainWindow):
 
         self.marker_table = QTableWidget(0, 6)
         self.marker_table.setHorizontalHeaderLabels(
-            ["Marker", "Ch", "Freq (Hz)", "dBFS", "dFreq (Hz)", "d dB"]
+            ["Marker", "Ch", "Freq", "dBFS", "dFreq", "d dB"]
         )
         self.marker_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.marker_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.marker_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.marker_table.setMaximumHeight(120)
+        self.marker_table.itemSelectionChanged.connect(self._on_marker_selection_changed)
+        self.delete_marker_shortcut = QShortcut(QKeySequence("Delete"), self.marker_table)
+        self.delete_marker_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        self.delete_marker_shortcut.activated.connect(self._delete_selected_marker)
         for col, width in enumerate((70, 50, 110, 85, 110, 80)):
             self.marker_table.setColumnWidth(col, width)
         root.addWidget(self.marker_table)
@@ -443,6 +476,10 @@ class SpectrumWindow(QMainWindow):
 
         self.freq_start_spin.valueChanged.connect(self._apply_frequency_range)
         self.freq_stop_spin.valueChanged.connect(self._apply_frequency_range)
+        self.freq_start_spin.editingFinished.connect(self._apply_frequency_range)
+        self.freq_stop_spin.editingFinished.connect(self._apply_frequency_range)
+        self.rate_combo.currentIndexChanged.connect(self._on_rate_for_range)
+        self._sync_frequency_spin_limits(full_span=True)
         self._build_menus()
         self._on_view_toggled()
         self._apply_frequency_range()
@@ -742,14 +779,53 @@ class SpectrumWindow(QMainWindow):
             for marker in self._markers
             if int(marker["channel"]) == ch
         ]
-        peak_bin = find_next_peak(mags, existing)
+        fmin_hz, fmax_hz = self._frequency_range_hz()
+        bin_hz = float(frame.sample_rate_hz) / float(frame.fft_size)
+        start_bin = int(math.ceil(fmin_hz / bin_hz - 1e-9)) if bin_hz > 0 else 0
+        end_bin = int(math.floor(fmax_hz / bin_hz + 1e-9)) if bin_hz > 0 else frame.bins - 1
+        start_bin = max(0, min(frame.bins - 1, start_bin))
+        end_bin = max(start_bin, min(frame.bins - 1, end_bin))
+        peak_bin = find_next_peak(
+            mags, existing, start_bin=start_bin, end_bin=end_bin
+        )
         count = self.add_marker_at_bin(peak_bin, ch)
         if count is not None and self._marker_readings:
             reading = self._marker_readings[-1]
             self.status_label.setText(
-                f"Marker M{count} CH{ch}: {reading.freq_hz / 1000.0:.3f} kHz  "
+                f"Marker M{count} CH{ch}: {format_frequency_hz(reading.freq_hz)}  "
                 f"{reading.dbfs:+.2f} dBFS"
             )
+
+    def _on_marker_selection_changed(self) -> None:
+        rows = sorted({index.row() for index in self.marker_table.selectedItems()})
+        selected = rows[0] if rows else None
+        if selected is not None and not (0 <= selected < len(self._markers)):
+            selected = None
+        changed = selected != self._selected_marker_index
+        self._selected_marker_index = selected
+        if hasattr(self, "delete_marker_btn"):
+            self.delete_marker_btn.setEnabled(selected is not None)
+        if changed and self._last_frame is not None:
+            self._update_markers(self._last_frame)
+
+    def _delete_selected_marker(self) -> None:
+        index = self._selected_marker_index
+        if index is None:
+            row = self.marker_table.currentRow()
+            if row >= 0:
+                index = row
+        if index is None or not (0 <= index < len(self._markers)):
+            return
+        del self._markers[index]
+        self._selected_marker_index = None
+        if hasattr(self, "delete_marker_btn"):
+            self.delete_marker_btn.setEnabled(False)
+        self.marker_table.blockSignals(True)
+        self.marker_table.clearSelection()
+        self.marker_table.blockSignals(False)
+        if self._last_frame is not None:
+            self._update_markers(self._last_frame)
+        self.status_label.setText(f"Deleted marker M{index + 1}")
 
     def _clear_markers(self) -> None:
         for line, label in self._marker_graphics:
@@ -758,7 +834,13 @@ class SpectrumWindow(QMainWindow):
         self._marker_graphics.clear()
         self._markers.clear()
         self._marker_readings = []
+        self._selected_marker_index = None
+        self.marker_table.blockSignals(True)
+        self.marker_table.clearSelection()
         self.marker_table.setRowCount(0)
+        self.marker_table.blockSignals(False)
+        if hasattr(self, "delete_marker_btn"):
+            self.delete_marker_btn.setEnabled(False)
         self.status_label.setText("Markers cleared")
 
     def _marker_records(
@@ -796,48 +878,84 @@ class SpectrumWindow(QMainWindow):
                 self._marker_graphics.append((line, label))
 
         ref_reading = records[0][2] if records else None
-        self.marker_table.setRowCount(len(records))
-        for idx, (_bin, ch, reading) in enumerate(records):
-            delta = None
-            if idx > 0 and ref_reading is not None:
-                delta = marker_delta(ref_reading, reading)
-            color = MARKER_COLORS[idx % len(MARKER_COLORS)]
-            label_text = (
-                f"M{idx + 1} CH{ch} {reading.freq_hz / 1000.0:.3f}kHz "
-                f"{reading.dbfs:+.2f}dB"
-            )
-            line, text_item = self._marker_graphics[idx]
-            x_pos = (
-                math.log10(max(reading.freq_hz, 1.0))
-                if self._log_axis
-                else reading.freq_hz
-            )
-            y_pos = max(-115.0, min(0.0, reading.dbfs + 6.0))
-            line.setPos(x_pos)
-            line.setPen(pg.mkPen(color, width=1, style=Qt.DashLine))
-            text_item.setText(label_text)
-            text_item.setColor(color)
-            text_item.setPos(x_pos, y_pos)
-            # Markers belong to the spectrum view; hiding the marker table
-            # must not hide markers or break Peak/click-to-add.
-            line.setVisible(True)
-            text_item.setVisible(True)
-
-            values = [
-                f"M{idx + 1}",
-                f"CH{ch}",
-                f"{reading.freq_hz:.2f}",
-                f"{reading.dbfs:+.2f}",
-                "--" if delta is None else f"{delta.delta_freq_hz:+.2f}",
-                "--" if delta is None else f"{delta.delta_db:+.2f}",
-            ]
-            for col, value in enumerate(values):
-                item = self.marker_table.item(idx, col)
-                if item is None:
-                    item = QTableWidgetItem(value)
-                    self.marker_table.setItem(idx, col, item)
+        self.marker_table.blockSignals(True)
+        try:
+            self.marker_table.setRowCount(len(records))
+            for idx, (_bin, ch, reading) in enumerate(records):
+                delta = None
+                if idx > 0 and ref_reading is not None:
+                    delta = marker_delta(ref_reading, reading)
+                color = MARKER_COLORS[idx % len(MARKER_COLORS)]
+                label_text = (
+                    f"M{idx + 1} CH{ch} {format_frequency_hz(reading.freq_hz)} "
+                    f"{reading.dbfs:+.2f}dB"
+                )
+                line, text_item = self._marker_graphics[idx]
+                x_pos = (
+                    math.log10(max(reading.freq_hz, 1.0))
+                    if self._log_axis
+                    else reading.freq_hz
+                )
+                y_pos = max(-115.0, min(0.0, reading.dbfs + 6.0))
+                fmin_hz, fmax_hz = self._frequency_range_hz()
+                if self._log_axis:
+                    x_min = math.log10(max(fmin_hz, 1.0))
+                    x_max = math.log10(max(fmax_hz, max(fmin_hz, 1.0) * 1.01))
                 else:
-                    item.setText(value)
+                    x_min, x_max = fmin_hz, fmax_hz
+                x_span = x_max - x_min
+                x_fraction = ((x_pos - x_min) / x_span) if x_span > 0 else 0.0
+                _, y_range = self.plot.viewRange()
+                y_min, y_max = float(y_range[0]), float(y_range[1])
+                y_span = y_max - y_min
+                y_fraction = ((y_pos - y_min) / y_span) if y_span > 0 else 0.5
+                anchor_x = 1.0 if x_fraction > 0.72 else 0.0
+                anchor_y = 1.0 if y_fraction < 0.25 else 0.0
+                line.setPos(x_pos)
+                line.setPen(
+                    pg.mkPen(
+                        color,
+                        width=2 if idx == self._selected_marker_index else 1,
+                        style=Qt.DashLine,
+                    )
+                )
+                text_item.setText(label_text)
+                text_item.setColor(color)
+                text_item.setAnchor((anchor_x, anchor_y))
+                text_item.setPos(x_pos, y_pos)
+                # Markers belong to the spectrum view; hiding the marker table
+                # must not hide markers or break Peak/click-to-add.
+                line.setVisible(True)
+                text_item.setVisible(True)
+
+                values = [
+                    f"M{idx + 1}",
+                    f"CH{ch}",
+                    format_frequency_hz(reading.freq_hz),
+                    f"{reading.dbfs:+.2f}",
+                    "--" if delta is None else format_frequency_hz(delta.delta_freq_hz, signed=True),
+                    "--" if delta is None else f"{delta.delta_db:+.2f}",
+                ]
+                for col, value in enumerate(values):
+                    item = self.marker_table.item(idx, col)
+                    if item is None:
+                        item = QTableWidgetItem(value)
+                        self.marker_table.setItem(idx, col, item)
+                    else:
+                        item.setText(value)
+
+            if self._selected_marker_index is not None:
+                if self._selected_marker_index >= len(records):
+                    self._selected_marker_index = None
+                    self.marker_table.clearSelection()
+                else:
+                    self.marker_table.selectRow(self._selected_marker_index)
+            else:
+                self.marker_table.clearSelection()
+        finally:
+            self.marker_table.blockSignals(False)
+        if hasattr(self, "delete_marker_btn"):
+            self.delete_marker_btn.setEnabled(self._selected_marker_index is not None)
 
     def _on_mouse_clicked(self, event) -> None:
         if not self.marker_click_check.isChecked() or self._last_frame is None:
@@ -873,9 +991,9 @@ class SpectrumWindow(QMainWindow):
         if frame.phase_centideg is not None:
             phase_text = f"  phase {frame.phase_centideg[p0.peak_bin] / 100.0:+.2f}°"
         self.peak_label.setText(
-            f"Peak  CH0: {p0.freq_hz / 1000.0:.3f} kHz  {p0.dbfs:+.2f} dBFS  "
+            f"Peak  CH0: {format_frequency_hz(p0.freq_hz)}  {p0.dbfs:+.2f} dBFS  "
             f"THD {p0.thd_percent:.2f}%{phase_text}   |   "
-            f"CH1: {p1.freq_hz / 1000.0:.3f} kHz  {p1.dbfs:+.2f} dBFS  "
+            f"CH1: {format_frequency_hz(p1.freq_hz)}  {p1.dbfs:+.2f} dBFS  "
             f"THD {p1.thd_percent:.2f}%"
         )
 
@@ -919,7 +1037,7 @@ class SpectrumWindow(QMainWindow):
             else:
                 phase_text = "  phase --"
         self.cursor_label.setText(
-            f"Cursor: {freq / 1000.0:.3f} kHz  "
+            f"Cursor: {format_frequency_hz(freq)}  "
             f"CH0 {db0:+.2f} dBFS  CH1 {db1:+.2f} dBFS{phase_text}"
         )
         if not self.cursor_check.isChecked():
@@ -1121,6 +1239,31 @@ class SpectrumWindow(QMainWindow):
         else:
             self.status_label.setText("Defaults restored")
 
+    def _sync_frequency_spin_limits(self, *, full_span: bool = False) -> None:
+        nyquist = self._nyquist_khz()
+        start_val = float(self.freq_start_spin.value())
+        stop_val = float(self.freq_stop_spin.value())
+        if not full_span:
+            full_span = abs(start_val) < 1e-9 and abs(stop_val - self.freq_stop_spin.maximum()) < 1e-6
+        self.freq_start_spin.blockSignals(True)
+        self.freq_stop_spin.blockSignals(True)
+        self.freq_start_spin.setMaximum(nyquist)
+        self.freq_stop_spin.setMaximum(nyquist)
+        if full_span:
+            self.freq_start_spin.setValue(0.0)
+            self.freq_stop_spin.setValue(nyquist)
+        else:
+            self.freq_start_spin.setValue(min(start_val, nyquist))
+            if stop_val <= 0.0 or stop_val > nyquist:
+                stop_val = nyquist
+            self.freq_stop_spin.setValue(stop_val)
+        self.freq_start_spin.blockSignals(False)
+        self.freq_stop_spin.blockSignals(False)
+
+    def _on_rate_for_range(self, *_args) -> None:
+        self._sync_frequency_spin_limits()
+        self._apply_frequency_range()
+
     def _nyquist_khz(self) -> float:
         rate = self.rate_combo.currentData()
         return float(rate) / 2000.0 if rate else 50.0
@@ -1144,12 +1287,7 @@ class SpectrumWindow(QMainWindow):
         self.waterfall_plot.setXRange(fmin, fmax, padding=0)
 
     def _set_full_span(self) -> None:
-        self.freq_start_spin.blockSignals(True)
-        self.freq_stop_spin.blockSignals(True)
-        self.freq_start_spin.setValue(0.0)
-        self.freq_stop_spin.setValue(self._nyquist_khz())
-        self.freq_start_spin.blockSignals(False)
-        self.freq_stop_spin.blockSignals(False)
+        self._sync_frequency_spin_limits(full_span=True)
         self._apply_frequency_range()
 
     def _on_auto(self) -> None:

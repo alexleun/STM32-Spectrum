@@ -117,6 +117,11 @@ static void ui_print_help(void)
     printf("  window [hann|blackmanharris|flattop]  report or set FFT window\r\n");
     printf("  avg [1-64]                report or set exponential averaging\r\n");
     printf("  fps [1-50]                report or set target spectrum update rate\r\n");
+#ifdef SPECTRUM_TRIAL_LIMITS
+    printf("  adcmode [dual|dual_interl|triple_interl|triple_simul]  trial ADC mode (idle)\r\n");
+    printf("  clock [144|216]           trial SYSCLK profile MHz (idle)\r\n");
+    printf("  res [12|10|8]             trial ADC resolution bits (idle)\r\n");
+#endif
     printf("  reset                     reset visible counters\r\n");
     printf("  debug fault               inject acquisition fault (reset to recover)\r\n");
     printf("  debug stall <ms>          pause acquisition drain (ring overflow test)\r\n");
@@ -142,11 +147,21 @@ static void ui_print_banner(void)
     printf(" STM32-Spectrum  NUCLEO-F746ZG  STM32F746ZGTx\r\n");
     printf(" Clock 216 MHz | UART 115200 | IP %u.%u.%u.%u\r\n",
            n.board_ip[0], n.board_ip[1], n.board_ip[2], n.board_ip[3]);
-    printf(" ACQ %lu Hz x %u ch (CH0=A0/PA3, CH1=A1/PC0) | UDP %u/%u\r\n",
+    printf("  ACQ %lu Hz x %u ch (CH0=A0/PA3, CH1=A1/PC0) | UDP %u/%u\r\n",
            (unsigned long)App_GetRate(), (unsigned)App_GetChannels(),
            (unsigned)NET_CONTROL_PORT, (unsigned)NET_DATA_PORT);
-    printf(" Paired blocks %u frames | raw=v7 (1056 B) spectrum=v9 | PA4 tone on SIG\r\n",
-           (unsigned)SPEC_BLOCK_FRAMES);
+    printf(" Blocks %u frames x %u ch | raw=v7 spectrum=v9 | PA4 tone on SIG\r\n",
+           (unsigned)Spectrum_GetBlockFrames(), (unsigned)Spectrum_GetChannels());
+#ifdef SPECTRUM_TRIAL_LIMITS
+    {
+        SpectrumTrialInfo ti;
+        Spectrum_TrialGetInfo(&ti);
+        printf(" TRIAL mode=%s sysclk=%lu MHz adc=%lu MHz res=%u bit agg=%lu Hz\r\n",
+               Spectrum_TrialModeName(), (unsigned long)ti.sysclk_mhz,
+               (unsigned long)(ti.adc_clock_hz / 1000000u),
+               (unsigned)ti.resolution_bits, (unsigned long)ti.aggregate_hz);
+    }
+#endif
     printf(" LEDs: LD1 life  LD2 acquisition  LD3 link/stream\r\n");
     printf(" Type 'help' for commands.\r\n");
     printf("============================================================\r\n");
@@ -175,8 +190,21 @@ static void ui_print_detailed(void)
            (unsigned long)a.produced, (unsigned long)a.consumed,
            (unsigned long)a.dropped, (unsigned long)a.ring_used,
            (unsigned long)a.dma_errors);
-    printf("rate   : %lu Hz (CH0=A0/PA3, CH1=A1/PC0)\r\n",
-           (unsigned long)App_GetRate());
+    printf("rate   : %lu Hz (CH0=A0/PA3, CH1=A1/PC0, channels=%u frames=%u)\r\n",
+           (unsigned long)App_GetRate(), (unsigned)App_GetChannels(),
+           (unsigned)Spectrum_GetBlockFrames());
+#ifdef SPECTRUM_TRIAL_LIMITS
+    {
+        SpectrumTrialInfo ti;
+        Spectrum_TrialGetInfo(&ti);
+        printf("trial  : mode=%s sysclk=%lu MHz adc_clk=%lu Hz res=%u bit "
+               "trigger=%lu Hz aggregate=%lu Hz payload=%u B\r\n",
+               Spectrum_TrialModeName(), (unsigned long)ti.sysclk_mhz,
+               (unsigned long)ti.adc_clock_hz, (unsigned)ti.resolution_bits,
+               (unsigned long)ti.trigger_hz, (unsigned long)ti.aggregate_hz,
+               (unsigned)ti.payload_bytes);
+    }
+#endif
     printf("analysis: format=%s fft=%u window=%s avg=%u fps=%u bins=%u\r\n",
            SpectrumAnalysis_FormatName(SpectrumAnalysis_Format()),
            (unsigned)SpectrumAnalysis_FftSize(),
@@ -227,7 +255,8 @@ static void ui_print_status(void)
     Net_GetStats(&n);
     (void)SigGen_StatusShort(sig, sizeof(sig));
 
-    const uint32_t frames = (a.produced - s_last_produced) * SPEC_BLOCK_FRAMES;
+    const uint32_t frames = (a.produced - s_last_produced) *
+                            (uint32_t)Spectrum_GetBlockFrames();
     const uint32_t rate = (dt != 0u) ? ((frames * 1000u) / dt) : 0u;
     const unsigned ch0 = (sb != NULL) ? sb->samples[0] : 0u;
     const unsigned ch1 = (sb != NULL) ? sb->samples[1] : 0u;
@@ -239,7 +268,7 @@ static void ui_print_status(void)
                (unsigned long)(now / 1000u), (unsigned long)(now % 1000u));
         printf("------------------------------------------------------------\r\n");
         printf("SPEC  %6lu Hz   %u ch   blocks %lu   drops %lu   errors %lu\r\n",
-               (unsigned long)rate, (unsigned)SPEC_CHANNELS,
+               (unsigned long)rate, (unsigned)App_GetChannels(),
                (unsigned long)a.produced, (unsigned long)a.dropped,
                (unsigned long)a.dma_errors);
         printf("NET   %-4s      %u.%u.%u.%u   stream %-3s  tx %lu   skip %lu\r\n",
@@ -318,7 +347,11 @@ static void ui_execute_command(void)
         else if ((arg == NULL) || (extra != NULL) || !Num_ParseU32(arg, &hz) ||
                  !App_SetRate(hz))
         {
+#ifdef SPECTRUM_TRIAL_LIMITS
+            printf("ERR rate not valid for active clock/mode/resolution\r\n");
+#else
             printf("ERR rate expects 100000, 200000, 500000 or 1000000\r\n");
+#endif
         }
         else
         {
@@ -358,6 +391,13 @@ static void ui_execute_command(void)
         }
         else if (strcasecmp(arg, "spectrum") == 0)
         {
+#ifdef SPECTRUM_TRIAL_LIMITS
+            if (App_GetChannels() > 2u)
+            {
+                printf("ERR format spectrum is not available in triple_simul mode\r\n");
+                return;
+            }
+#endif
             (void)SpectrumAnalysis_SetFormat(SA_FORMAT_SPECTRUM);
             printf("OK format spectrum\r\n");
         }
@@ -510,6 +550,104 @@ static void ui_execute_command(void)
             printf("ERR ui expects compact or dashboard\r\n");
         }
     }
+#ifdef SPECTRUM_TRIAL_LIMITS
+    else if ((strcasecmp(cmd, "adcmode") == 0) ||
+             (strncasecmp(cmd, "adcmode ", 8u) == 0))
+    {
+        if (strcasecmp(cmd, "adcmode") == 0)
+        {
+            printf("OK adcmode %s\r\n", App_TrialModeName());
+        }
+        else
+        {
+            const char *arg = cmd + 8;
+            while ((*arg == ' ') || (*arg == '\t')) arg++;
+            uint32_t mode = 0xFFFFFFFFu;
+            if (strcasecmp(arg, "dual") == 0) mode = SPEC_TRIAL_MODE_DUAL_SIMULT;
+            else if (strcasecmp(arg, "dual_interl") == 0) mode = SPEC_TRIAL_MODE_DUAL_INTERL;
+            else if (strcasecmp(arg, "triple_interl") == 0) mode = SPEC_TRIAL_MODE_TRIPLE_INTERL;
+            else if (strcasecmp(arg, "triple_simul") == 0) mode = SPEC_TRIAL_MODE_TRIPLE_SIMULT;
+
+            if (mode == 0xFFFFFFFFu)
+            {
+                printf("ERR adcmode expects dual, dual_interl, triple_interl or triple_simul\r\n");
+            }
+            else if (Net_IsStreaming())
+            {
+                printf("ERR adcmode busy (stop the stream first)\r\n");
+            }
+            else if (!App_TrialSetMode(mode))
+            {
+                printf("ERR adcmode apply failed\r\n");
+            }
+            else
+            {
+                printf("OK adcmode %s\r\n", App_TrialModeName());
+            }
+        }
+    }
+    else if ((strcasecmp(cmd, "clock") == 0) ||
+             (strncasecmp(cmd, "clock ", 6u) == 0))
+    {
+        if (strcasecmp(cmd, "clock") == 0)
+        {
+            printf("OK clock %lu\r\n", (unsigned long)App_TrialGetClockMhz());
+        }
+        else
+        {
+            const char *arg = cmd + 6;
+            while ((*arg == ' ') || (*arg == '\t')) arg++;
+            uint32_t mhz = 0u;
+            if (!Num_ParseU32(arg, &mhz) || ((mhz != 144u) && (mhz != 216u)))
+            {
+                printf("ERR clock expects 144 or 216\r\n");
+            }
+            else if (Net_IsStreaming())
+            {
+                printf("ERR clock busy (stop the stream first)\r\n");
+            }
+            else if (!App_TrialSetClockMhz(mhz))
+            {
+                printf("ERR clock apply failed\r\n");
+            }
+            else
+            {
+                printf("OK clock %lu\r\n", (unsigned long)App_TrialGetClockMhz());
+            }
+        }
+    }
+    else if ((strcasecmp(cmd, "res") == 0) ||
+             (strncasecmp(cmd, "res ", 4u) == 0))
+    {
+        if (strcasecmp(cmd, "res") == 0)
+        {
+            printf("OK res %u\r\n", (unsigned)App_TrialGetResolution());
+        }
+        else
+        {
+            const char *arg = cmd + 4;
+            while ((*arg == ' ') || (*arg == '\t')) arg++;
+            uint32_t bits = 0u;
+            if (!Num_ParseU32(arg, &bits) ||
+                ((bits != 12u) && (bits != 10u) && (bits != 8u)))
+            {
+                printf("ERR res expects 12, 10 or 8\r\n");
+            }
+            else if (Net_IsStreaming())
+            {
+                printf("ERR res busy (stop the stream first)\r\n");
+            }
+            else if (!App_TrialSetResolution((uint16_t)bits))
+            {
+                printf("ERR res apply failed\r\n");
+            }
+            else
+            {
+                printf("OK res %u\r\n", (unsigned)App_TrialGetResolution());
+            }
+        }
+    }
+#endif
     else if (strncasecmp(cmd, "stream ", 7u) == 0)
     {
         char *save = NULL;

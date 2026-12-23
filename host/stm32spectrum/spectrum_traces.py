@@ -64,23 +64,33 @@ def find_next_peak(
     *,
     ignore_dc: bool = True,
     min_separation: int = 3,
+    start_bin: int = 0,
+    end_bin: int | None = None,
 ) -> int:
     """Return the highest local peak not near an excluded bin.
 
     The first call finds the global peak; subsequent calls with existing marker
     bins find the next-highest distinct local peak (e.g. M2 = second-highest).
+    Optional start_bin/end_bin restrict the search to a selected frequency
+    range (inclusive bin indices).
     """
     bins = len(magnitudes)
     if bins == 0:
         return 0
-    start = 1 if ignore_dc and bins > 1 else 0
+    start = max(0, int(start_bin))
+    end = (bins - 1) if end_bin is None else min(bins - 1, int(end_bin))
+    if ignore_dc and (bins > 1) and (start == 0):
+        start = 1
+    if start > end:
+        start = max(0, min(bins - 1, int(start_bin)))
+        end = max(start, min(bins - 1, end))
     excluded = [int(b) for b in exclude_bins]
 
     def blocked(k: int) -> bool:
         return any(abs(k - e) <= min_separation for e in excluded)
 
     candidates: list[int] = []
-    for k in range(start, bins):
+    for k in range(start, end + 1):
         value = int(magnitudes[k])
         left = int(magnitudes[k - 1]) if k > 0 else -1
         right = int(magnitudes[k + 1]) if k + 1 < bins else -1
@@ -90,11 +100,11 @@ def find_next_peak(
         return min(candidates, key=lambda k: (-int(magnitudes[k]), k))
 
     # Flat/noisy spectra with no strict local maximum: fall back to the highest
-    # unblocked bin.
-    for k in sorted(range(start, bins), key=lambda i: (-int(magnitudes[i]), i)):
+    # unblocked bin within the selected range.
+    for k in sorted(range(start, end + 1), key=lambda i: (-int(magnitudes[i]), i)):
         if not blocked(k):
             return k
-    return find_peak_bin(magnitudes, ignore_dc=ignore_dc)
+    return min(range(start, end + 1), key=lambda k: (-int(magnitudes[k]), k))
 
 
 def marker_reading(

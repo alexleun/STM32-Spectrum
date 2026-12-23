@@ -147,7 +147,7 @@ def decode_packet(data: bytes, *, validate_crc: bool = True) -> tuple[PacketHead
         raise ProtocolError("empty packet")
 
     if header.version in (SPECTRUM_ANALYSIS_VERSION, SPECTRUM_PHASE_VERSION):
-        if header.channels != SPECTRUM_CHANNELS or header.sample_rate_hz not in SPECTRUM_RATES:
+        if header.channels != SPECTRUM_CHANNELS or header.sample_rate_hz == 0:
             raise ProtocolError("bad v8 spectrum rate/channels")
         if header.payload_bytes < SPECTRUM_PAYLOAD_HDR_LEN:
             raise ProtocolError("short v8 payload")
@@ -331,7 +331,7 @@ def build_spectrum_packet(
         raise ProtocolError("bad v8 window/avg")
     if bin_start < 0 or bin_start + count > total_bins:
         raise ProtocolError("bad v8 bin range")
-    if sample_rate_hz not in SPECTRUM_RATES:
+    if sample_rate_hz <= 0:
         raise ProtocolError("bad v8 sample rate")
     payload = struct.pack(
         SPECTRUM_PAYLOAD_HDR_FMT,

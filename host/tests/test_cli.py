@@ -150,6 +150,26 @@ def test_spectrum_command_parses() -> None:
     assert args.no_connect is True
 
 
+def test_hf_command_parses_and_dispatches(monkeypatch) -> None:
+    args = cli.build_parser().parse_args(
+        ["hf", "--board", "192.168.1.61", "--data-port", "5002", "--no-connect"]
+    )
+    assert args.command == "hf"
+    assert args.board == "192.168.1.61"
+    assert args.no_connect is True
+    called: dict = {}
+
+    def fake_runner(**kwargs):
+        called.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(cli, "_load_spectrum_hf_gui", lambda: fake_runner)
+    assert cli.main(["hf", "--board", "192.168.1.61", "--data-port", "5002", "--no-connect"]) == 0
+    assert called["board"] == "192.168.1.61"
+    assert called["data_port"] == 5002
+    assert called["auto_connect"] is False
+
+
 def test_spectrum_reports_missing_gui(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

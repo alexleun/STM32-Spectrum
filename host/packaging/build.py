@@ -89,6 +89,10 @@ def write_version_info() -> None:
         _version_info("STM32-Spectrum command line tools", "stm32-spectrum-cli", "stm32-spectrum-cli.exe"),
         encoding="utf-8",
     )
+    (PACKAGING / "version_info_hf.txt").write_text(
+        _version_info("STM32-Spectrum HF single-channel GUI", "STM32-Spectrum-HF", "STM32-Spectrum-HF.exe"),
+        encoding="utf-8",
+    )
 
 
 def run(command: list[str], *, cwd: Path) -> None:
@@ -107,7 +111,7 @@ def build() -> Path:
     if not icon.exists():
         run([sys.executable, str(PACKAGING / "make_icon.py")], cwd=HOST)
 
-    for spec in ("gui.spec", "cli.spec"):
+    for spec in ("gui.spec", "hf.spec", "cli.spec"):
         run(
             [
                 sys.executable,
@@ -141,6 +145,10 @@ def assemble(dist: Path) -> Path:
         else:
             shutil.copy2(item, target)
 
+    hf_exe = dist / "STM32-Spectrum-HF.exe"
+    if not hf_exe.exists():
+        raise SystemExit(f"missing HF GUI build at {hf_exe}")
+    shutil.copy2(hf_exe, release / "STM32-Spectrum-HF.exe")
     shutil.copy2(dist / "stm32-spectrum-cli.exe", release / "stm32-spectrum-cli.exe")
     readme = (PACKAGING / "README.txt").read_text(encoding="utf-8")
     (release / "README.txt").write_text(

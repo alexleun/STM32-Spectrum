@@ -1,5 +1,9 @@
 # Proposal
 
+> Status: **SUSPENDED (2026-12-23)** — hardware-development milestone deferred.
+> Documentation tasks are complete; tasks 2.x/3.x remain parked until reopened.
+> Current focus: `trial-adc-physical-limits`.
+
 ## Why
 
 The M4 firmware, protocol and GUI are ahead of the hardware. The bare

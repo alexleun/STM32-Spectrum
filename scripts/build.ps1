@@ -9,6 +9,10 @@ param(
 
     [switch]$Clean,
 
+    [switch]$Trial,
+
+    [switch]$Hf,
+
     [string]$BoardIp = ''
 )
 
@@ -32,7 +36,9 @@ if ($BoardIp) {
 }
 
 $ErrorActionPreference = 'Continue'
-& $env:STM32_CMAKE -S $ProjectRoot -B $BuildDir -G Ninja "-DCMAKE_BUILD_TYPE=$Config" @ipArgs
+$trialValue = if ($Trial) { 'ON' } else { 'OFF' }
+$hfValue = if ($Hf) { 'ON' } else { 'OFF' }
+& $env:STM32_CMAKE -S $ProjectRoot -B $BuildDir -G Ninja "-DCMAKE_BUILD_TYPE=$Config" "-DSPECTRUM_TRIAL_LIMITS=$trialValue" "-DSPECTRUM_HF_SINGLE=$hfValue" @ipArgs
 $configureExit = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 

@@ -161,6 +161,28 @@ def test_parse_hello_spectrum_fields() -> None:
     assert info.names == ("CH0", "CH1")
 
 
+def test_v9_spectrum_accepts_trial_rate() -> None:
+    raw = p.build_spectrum_packet(
+        sequence=1,
+        timestamp_ms=10,
+        sample_rate_hz=3600000,
+        frame_seq=1,
+        bin_start=0,
+        total_bins=2049,
+        fft_size=4096,
+        window=0,
+        avg=1,
+        mag_ch0=[100, 200],
+        mag_ch1=[100, 200],
+        phase_centideg=[0, 0],
+        version=p.SPECTRUM_PHASE_VERSION,
+    )
+    chunk = p.decode_spectrum_packet(raw)
+    assert chunk.sample_rate_hz == 3600000
+    assert chunk.mag_ch0 == (100, 200)
+    assert chunk.phase_centideg == (0, 0)
+
+
 def test_parse_hello_rejects_other_text() -> None:
     with pytest.raises(p.ProtocolError):
         p.parse_hello("OK START 192.168.1.106:5001")

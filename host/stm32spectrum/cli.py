@@ -138,6 +138,12 @@ def _load_spectrum_gui() -> Callable[..., int]:
     return import_module("stm32spectrum.gui.spectrum_app").run
 
 
+def _load_spectrum_hf_gui() -> Callable[..., int]:
+    from importlib import import_module
+
+    return import_module("stm32spectrum.gui.spectrum_hf_app").run
+
+
 def cmd_spectrum(args: argparse.Namespace) -> int:
     # In the packaged install the CLI hands off to the separate GUI executable.
     if getattr(sys, "frozen", False):
@@ -164,6 +170,49 @@ def cmd_spectrum(args: argparse.Namespace) -> int:
         runner = _load_spectrum_gui()
     except ImportError as exc:
         print(f"ERR spectrum GUI not installed: {exc}", file=sys.stderr)
+        print(
+            'Install it with: python -m pip install -e "host[gui]"',
+            file=sys.stderr,
+        )
+        return 2
+    return int(
+        runner(
+            board=args.board,
+            control_port=args.port,
+            data_port=args.data_port,
+            smoke_seconds=args.smoke,
+            auto_connect=not args.no_connect,
+        )
+        or 0
+    )
+
+
+def cmd_spectrum_hf(args: argparse.Namespace) -> int:
+    # In the packaged install the CLI hands off to the separate HF GUI exe.
+    if getattr(sys, "frozen", False):
+        from pathlib import Path
+
+        candidate = Path(sys.executable).with_name("STM32-Spectrum-HF.exe")
+        if candidate.exists():
+            command = [
+                str(candidate),
+                "--board",
+                args.board,
+                "--port",
+                str(args.port),
+                "--data-port",
+                str(args.data_port),
+            ]
+            if args.no_connect:
+                command.append("--no-connect")
+            if args.smoke > 0:
+                command += ["--smoke", str(args.smoke)]
+            subprocess.Popen(command)
+            return 0
+    try:
+        runner = _load_spectrum_hf_gui()
+    except ImportError as exc:
+        print(f"ERR HF GUI not installed: {exc}", file=sys.stderr)
         print(
             'Install it with: python -m pip install -e "host[gui]"',
             file=sys.stderr,
@@ -231,6 +280,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     gui.add_argument("--smoke", type=float, default=0.0, help=argparse.SUPPRESS)
     gui.set_defaults(func=cmd_spectrum)
+
+    hf = subparsers.add_parser(
+        "hf", help="open the single-channel high-frequency (max SPS) desktop window"
+    )
+    _add_common(hf)
+    hf.add_argument(
+        "--no-connect", action="store_true", help="open the window without connecting"
+    )
+    hf.add_argument("--smoke", type=float, default=0.0, help=argparse.SUPPRESS)
+    hf.set_defaults(func=cmd_spectrum_hf)
 
     return parser
 

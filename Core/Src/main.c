@@ -793,7 +793,91 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+#ifdef SPECTRUM_TRIAL_LIMITS
+/* Runtime trial clock profiles:
+ *   216 MHz SYSCLK / APB2 108 MHz / ADC /4 = 27 MHz ADC clock
+ *   144 MHz SYSCLK / APB2  72 MHz / ADC /2 = 36 MHz ADC clock
+ */
+bool SystemClock_SetProfile(uint32_t mhz)
+{
+  if ((mhz != 216u) && (mhz != 144u))
+  {
+    return false;
+  }
+  if (HAL_RCC_GetSysClockFreq() == (mhz * 1000000u))
+  {
+    return true;
+  }
 
+  HAL_SuspendTick();
+
+  /* Enable HSI and switch SYSCLK to it before stopping/reprogramming PLL. */
+  __HAL_RCC_HSI_ENABLE();
+  uint32_t timeout = 0u;
+  while (!__HAL_RCC_GET_FLAG(RCC_FLAG_HSIRDY) && (timeout < 100000u))
+  {
+    timeout++;
+  }
+  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_HSIRDY))
+  {
+    HAL_ResumeTick();
+    return false;
+  }
+
+  RCC_ClkInitTypeDef clk = {0};
+  clk.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
+                  RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+  clk.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+  clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  clk.APB1CLKDivider = RCC_HCLK_DIV1;
+  clk.APB2CLKDivider = RCC_HCLK_DIV1;
+  if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_7) != HAL_OK)
+  {
+    HAL_ResumeTick();
+    return false;
+  }
+
+  __HAL_RCC_PLL_DISABLE();
+  timeout = 0u;
+  while (__HAL_RCC_GET_FLAG(RCC_FLAG_PLLRDY) && (timeout < 100000u))
+  {
+    timeout++;
+  }
+
+  RCC_OscInitTypeDef osc = {0};
+  osc.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  osc.HSEState = RCC_HSE_BYPASS;
+  osc.PLL.PLLState = RCC_PLL_ON;
+  osc.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+  osc.PLL.PLLM = 4u;
+  osc.PLL.PLLN = (mhz == 144u) ? 144u : 216u;
+  osc.PLL.PLLP = RCC_PLLP_DIV2;
+  osc.PLL.PLLQ = (mhz == 144u) ? 6u : 9u;
+  if (HAL_RCC_OscConfig(&osc) != HAL_OK)
+  {
+    HAL_ResumeTick();
+    return false;
+  }
+
+  clk.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  clk.APB1CLKDivider = RCC_HCLK_DIV4;
+  clk.APB2CLKDivider = RCC_HCLK_DIV2;
+  const uint32_t latency = (mhz == 144u) ? FLASH_LATENCY_4 : FLASH_LATENCY_7;
+  if (HAL_RCC_ClockConfig(&clk, latency) != HAL_OK)
+  {
+    HAL_ResumeTick();
+    return false;
+  }
+
+  /* Keep USART3 at the configured baud rate on the new PCLK1. */
+  huart3.Instance->BRR = (HAL_RCC_GetPCLK1Freq() +
+                          (huart3.Init.BaudRate / 2u)) /
+                         huart3.Init.BaudRate;
+  HAL_ResumeTick();
+  return true;
+}
+#endif
 /* USER CODE END 4 */
 
  /* MPU Configuration */

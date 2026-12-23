@@ -40,6 +40,18 @@ void App_TestStall(uint32_t ms);
 /** Test hook: true while the acquisition drain is deliberately stalled. */
 bool App_TestStalled(void);
 
+#ifdef SPECTRUM_TRIAL_LIMITS
+bool App_TrialSetMode(uint32_t mode);
+uint32_t App_TrialGetMode(void);
+const char *App_TrialModeName(void);
+const char *App_TrialModeNameFor(uint32_t mode);
+bool App_TrialSetResolution(uint16_t bits);
+uint16_t App_TrialGetResolution(void);
+bool App_TrialSetClockMhz(uint32_t mhz);
+uint32_t App_TrialGetClockMhz(void);
+void App_TrialGetInfo(SpectrumTrialInfo *out);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

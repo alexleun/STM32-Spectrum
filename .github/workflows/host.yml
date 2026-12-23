@@ -42,6 +42,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "stm32-spectrum --version failed" }
           $gui = Start-Process -FilePath "dist\STM32-Spectrum-$version-win64\STM32-Spectrum.exe" -ArgumentList "--smoke", "2", "--no-connect" -Wait -PassThru
           if ($gui.ExitCode -ne 0) { throw "GUI smoke failed: $($gui.ExitCode)" }
+          $hf = Start-Process -FilePath "dist\STM32-Spectrum-$version-win64\STM32-Spectrum-HF.exe" -ArgumentList "--smoke", "2", "--no-connect" -Wait -PassThru
+          if ($hf.ExitCode -ne 0) { throw "HF GUI smoke failed: $($hf.ExitCode)" }
 
       - uses: actions/upload-artifact@v7
         with:

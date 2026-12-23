@@ -73,6 +73,7 @@ static uint8_t s_job_ch;
 static uint16_t s_job_n;
 static uint16_t s_job_bins;
 static bool s_job_avg_init;
+static bool s_job_mono;
 static float s_job_sum[SPEC_CHANNELS];
 static uint32_t s_job_tick;
 static uint32_t s_job_timestamp;
@@ -257,6 +258,14 @@ static void sa_service_magnitude(void)
         }
         s_frame.mag[ch][k] = sa_encode_db(s_avg[ch][k]);
 
+        if (s_job_mono && (ch == 0u))
+        {
+            /* Single-channel trial modes compute one FFT and mirror it for
+               the host v9 CH0/CH1 display with zero phase difference. */
+            s_frame.mag[1][k] = s_frame.mag[0][k];
+            s_frame.phase[k] = 0;
+        }
+
         if (ch == 0u)
         {
             s_ch0_re[k] = re;
@@ -288,7 +297,7 @@ static void sa_service_magnitude(void)
         return;
     }
 
-    if (s_job_ch == 0u)
+    if ((s_job_ch == 0u) && !s_job_mono)
     {
         s_job_ch = 1u;
         s_job_bin = 0u;
@@ -302,8 +311,13 @@ static void sa_service_magnitude(void)
 
 void SpectrumAnalysis_Init(void)
 {
+#ifdef SPECTRUM_HF_SINGLE
+    s_format = SA_FORMAT_SPECTRUM;
+    s_fft_size = 1024u;
+#else
     s_format = SA_FORMAT_RAW;
     s_fft_size = SA_FFT_MAX;
+#endif
     s_window_type = SA_WINDOW_HANN;
     s_avg_count = 4u;
     s_fps = 15u;
@@ -486,31 +500,60 @@ void SpectrumAnalysis_FeedBlock(const SpecBlock *block)
         return;
     }
 
-    for (uint32_t f = 0u; f < SPEC_BLOCK_FRAMES; f++)
+    const uint32_t channels = (uint32_t)Spectrum_GetChannels();
+    const uint32_t frames = (uint32_t)Spectrum_GetBlockFrames();
+    if (channels > 2u)
+    {
+        return;
+    }
+
+    uint32_t f = 0u;
+    while (f < frames)
     {
         if (s_job_state != SA_JOB_IDLE)
         {
-            /* Let the decimation skip run while the previous FFT finishes;
-               samples arriving during the job are intentionally dropped. */
-            if (s_skip_remaining > 0u)
+            /* Samples arriving during the FFT job are intentionally dropped;
+               consume the whole block (or the remaining skip count) in O(1). */
+            const uint32_t remaining = frames - f;
+            if (s_skip_remaining >= remaining)
             {
-                s_skip_remaining--;
+                s_skip_remaining -= remaining;
             }
-            continue;
+            else
+            {
+                s_skip_remaining = 0u;
+            }
+            return;
         }
 
         if (s_skip_remaining > 0u)
         {
-            s_skip_remaining--;
-            continue;
+            const uint32_t remaining = frames - f;
+            if (s_skip_remaining >= remaining)
+            {
+                s_skip_remaining -= remaining;
+                return;
+            }
+            f += s_skip_remaining;
+            s_skip_remaining = 0u;
         }
 
-        s_in[0][s_index] = block->samples[f * SPEC_CHANNELS + 0u];
-        s_in[1][s_index] = block->samples[f * SPEC_CHANNELS + 1u];
+        if (channels == 1u)
+        {
+            const uint16_t sample = block->samples[f];
+            s_in[0][s_index] = sample;
+            s_in[1][s_index] = sample;
+        }
+        else
+        {
+            s_in[0][s_index] = block->samples[f * SPEC_CHANNELS + 0u];
+            s_in[1][s_index] = block->samples[f * SPEC_CHANNELS + 1u];
+        }
         s_sum[0] += (float)s_in[0][s_index];
         s_sum[1] += (float)s_in[1][s_index];
-        s_last_tick = block->sync_tick - (SPEC_BLOCK_FRAMES - 1u - f);
+        s_last_tick = block->sync_tick - (frames - 1u - f);
         s_index++;
+        f++;
 
         if (s_index >= (uint32_t)s_fft_size)
         {
@@ -519,6 +562,7 @@ void SpectrumAnalysis_FeedBlock(const SpecBlock *block)
             s_job_sum[0] = s_sum[0];
             s_job_sum[1] = s_sum[1];
             s_job_avg_init = !s_avg_valid;
+            s_job_mono = (channels == 1u);
             s_job_tick = s_last_tick;
             s_job_timestamp = HAL_GetTick();
             s_job_ch = 0u;

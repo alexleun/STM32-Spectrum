@@ -17,6 +17,12 @@
 
 #include <stdio.h>
 
+#ifdef SPECTRUM_TRIAL_LIMITS
+#define APP_DRAIN_MAX 64u
+#else
+#define APP_DRAIN_MAX 16u
+#endif
+
 static UART_HandleTypeDef *s_uart;
 static SpecBlock s_last_spec;
 static bool s_have_spec;
@@ -81,7 +87,7 @@ void App_Loop(void)
     {
         const bool spectrum_fmt =
             (SpectrumAnalysis_Format() == SA_FORMAT_SPECTRUM);
-        for (uint32_t n = 0u; n < 16u; n++)
+        for (uint32_t n = 0u; n < APP_DRAIN_MAX; n++)
         {
             if (!Spectrum_PopBlock(&s_last_spec))
             {
@@ -151,7 +157,7 @@ bool App_SetRate(uint32_t hz)
 
 uint32_t App_GetChannels(void)
 {
-    return SPEC_CHANNELS;
+    return Spectrum_GetChannels();
 }
 
 const SpectrumChannelDesc *App_GetChannelDescriptors(void)
@@ -193,3 +199,89 @@ bool App_TestStalled(void)
 {
     return (int32_t)(HAL_GetTick() - s_test_stall_until) < 0;
 }
+
+#ifdef SPECTRUM_TRIAL_LIMITS
+static bool app_trial_idle(void)
+{
+    return !Net_IsStreaming();
+}
+
+bool App_TrialSetMode(uint32_t mode)
+{
+    if (!app_trial_idle())
+    {
+        return false;
+    }
+    const bool ok = Spectrum_TrialSetMode(mode);
+    if (ok)
+    {
+        (void)SpectrumAnalysis_SetFormat(SA_FORMAT_RAW);
+        SpectrumAnalysis_ResetStream();
+    }
+    return ok;
+}
+
+uint32_t App_TrialGetMode(void)
+{
+    return Spectrum_TrialGetMode();
+}
+
+const char *App_TrialModeName(void)
+{
+    return Spectrum_TrialModeName();
+}
+
+const char *App_TrialModeNameFor(uint32_t mode)
+{
+    return Spectrum_TrialModeNameFor(mode);
+}
+
+bool App_TrialSetResolution(uint16_t bits)
+{
+    if (!app_trial_idle())
+    {
+        return false;
+    }
+    const bool ok = Spectrum_TrialSetResolution(bits);
+    if (ok)
+    {
+        SpectrumAnalysis_ResetStream();
+    }
+    return ok;
+}
+
+uint16_t App_TrialGetResolution(void)
+{
+    return Spectrum_TrialGetResolution();
+}
+
+bool App_TrialSetClockMhz(uint32_t mhz)
+{
+    if (!app_trial_idle())
+    {
+        return false;
+    }
+    const bool sig_was_running = SigGen_IsRunning();
+    SigGen_Stop();
+    const bool ok = Spectrum_TrialSetClockMhz(mhz);
+    if (ok)
+    {
+        SpectrumAnalysis_ResetStream();
+        if (sig_was_running)
+        {
+            (void)SigGen_Start();
+        }
+    }
+    return ok;
+}
+
+uint32_t App_TrialGetClockMhz(void)
+{
+    return Spectrum_TrialGetClockMhz();
+}
+
+void App_TrialGetInfo(SpectrumTrialInfo *out)
+{
+    Spectrum_TrialGetInfo(out);
+}
+#endif

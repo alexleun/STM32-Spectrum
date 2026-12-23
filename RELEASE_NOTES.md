@@ -5,6 +5,22 @@ Dual-channel simultaneous-sampling spectrum analyzer firmware for the
 Ethernet/UDP raw and spectrum streams, a PA4 test-tone generator, and a
 Windows 11 PySide6 desktop spectrum GUI.
 
+## Unreleased — HF single-channel GUI and firmware variant
+
+- Added opt-in single-channel High-Frequency firmware variant (`build.cmd -Hf`):
+  5.4 MSPS triple-interleaved default (2.7 MHz Nyquist), 3.6/4.8 MSPS dual
+  fallbacks and experimental 7.2 MSPS/3.6 MHz mode.
+- Added cloned `STM32-Spectrum-HF.exe` / `stm32-spectrum hf` single-channel GUI
+  with CH0-only spectrum/waterfall/markers, frequency range up to Nyquist,
+  `CH0 live` visibility toggle and auto Hz/kHz/MHz frequency readouts.
+- Production GUI fixes: dynamic frequency spin limits, keyboard entry, in-plot
+  marker label anchoring, range-limited Peak Marker, automatic Hz/kHz/MHz
+  frequency formatting and selectable marker deletion (Delete marker button or
+  Delete key).
+- HF/trial GUI and firmware changes remain opt-in; the production board was
+  restored to release firmware defaults (RAW, 100 kSPS, FFT 4096, Hann, avg 4,
+  fps 15, signal generator off) after verification.
+
 ## Firmware 1.3.0
 
 - **Acquisition:** ADC1+ADC2 regular simultaneous mode on `CH0=A0/PA3` and

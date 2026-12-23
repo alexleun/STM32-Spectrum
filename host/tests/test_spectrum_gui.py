@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton
 
 from stm32spectrum import protocol as p
 from stm32spectrum.gui import spectrum_app
-from stm32spectrum.gui.spectrum_window import SpectrumWindow
+from stm32spectrum.gui.spectrum_hf_window import HF_PROFILES, SpectrumHFWindow
+from stm32spectrum.gui.spectrum_window import SpectrumWindow, format_frequency_hz
 from stm32spectrum.pidlock import LockError
 from stm32spectrum.spectrum_client import SpectrumClientStats, SpectrumFrame
 from stm32spectrum.spectrum_math import db_to_code
@@ -95,6 +99,12 @@ class FakeSpectrumClient:
             raise RuntimeError("ERR FFT BUSY")
         self.config = dict(kwargs)
         return ["OK FORMAT spectrum"]
+
+    def command(self, command: str):
+        self.commands.append(command)
+        if command.startswith("HELLO"):
+            return self.connect()
+        return "OK " + command.split()[0]
 
     def start(self) -> str:
         self.commands.append("START")
@@ -500,6 +510,212 @@ def test_menus_toolbar_frequency_range_and_about(
     assert "STM32-Spectrum" in messages[0][1]
 
 
+def test_marker_table_khz_label_anchor_and_peak_range(
+    window: SpectrumWindow, qapp
+) -> None:
+    window.ingest_frame(make_frame())
+    window.add_marker_at_bin(205)
+    qapp.processEvents()
+    assert window.marker_table.horizontalHeaderItem(2).text() == "Freq"
+    assert window.marker_table.horizontalHeaderItem(4).text() == "dFreq"
+    assert window.marker_table.item(0, 2).text() == "5.005 kHz"
+
+    # A marker near the right edge anchors its label inside the plot.
+    window.add_marker_at_bin(2048)
+    qapp.processEvents()
+    _line, label = window._marker_graphics[1]
+    assert label.anchor[0] == 1.0
+    _line_left, label_left = window._marker_graphics[0]
+    assert label_left.anchor[0] == 0.0
+
+    # Peak marker searches only within the selected frequency range.
+    frame = make_frame(ch0_peak_db=-20.0)
+    mags = list(frame.mag_ch0)
+    mags[205] = db_to_code(-20.0)
+    mags[1024] = db_to_code(-6.0)
+    frame = replace(frame, mag_ch0=tuple(mags))
+    window._clear_markers()
+    window.ingest_frame(frame)
+    window.freq_start_spin.setValue(15.0)
+    window.freq_stop_spin.setValue(35.0)
+    qapp.processEvents()
+    window.peak_marker_btn.click()
+    qapp.processEvents()
+    assert len(window._markers) == 1
+    assert window._markers[0]["bin"] == 1024
+
+
+def test_marker_select_and_delete(window: SpectrumWindow, qapp) -> None:
+    window.ingest_frame(make_frame())
+    window._clear_markers()
+    window.peak_marker_btn.click()
+    window.peak_marker_btn.click()
+    qapp.processEvents()
+    assert len(window._markers) == 2
+    assert window.delete_marker_btn.isEnabled() is False
+
+    window.marker_table.selectRow(0)
+    qapp.processEvents()
+    assert window._selected_marker_index == 0
+    assert window.delete_marker_btn.isEnabled() is True
+    _line, _label = window._marker_graphics[0]
+    assert _line.pen.width() == 2
+
+    window.delete_marker_btn.click()
+    qapp.processEvents()
+    assert len(window._markers) == 1
+    assert window._markers[0]["bin"] == 410
+    assert window.marker_table.rowCount() == 1
+    assert window.marker_table.item(0, 0).text() == "M1"
+    assert window.delete_marker_btn.isEnabled() is False
+    assert "Deleted marker M1" in window.status_label.text()
+
+
+def test_frequency_spin_keyboard_typing_and_rate_limit(
+    window: SpectrumWindow, qapp
+) -> None:
+    assert window.freq_start_spin.keyboardTracking() is False
+    assert window.freq_stop_spin.keyboardTracking() is False
+    assert window.freq_stop_spin.maximum() == pytest.approx(50.0)
+    window._select_combo_data(window.rate_combo, 1000000)
+    qapp.processEvents()
+    assert window.freq_stop_spin.maximum() == pytest.approx(500.0)
+    assert window.freq_stop_spin.value() == pytest.approx(500.0)
+
+    window.freq_stop_spin.setFocus()
+    window.freq_stop_spin.lineEdit().selectAll()
+    QTest.keyClicks(window.freq_stop_spin, "200")
+    QTest.keyClick(window.freq_stop_spin, Qt.Key_Return)
+    qapp.processEvents()
+    assert window.freq_stop_spin.value() == pytest.approx(200.0)
+    x_range, _ = window.plot.viewRange()
+    assert x_range[1] == pytest.approx(200000.0, rel=0.01)
+
+
+def test_format_frequency_auto_units() -> None:
+    assert format_frequency_hz(12.34) == "12.3 Hz"
+    assert format_frequency_hz(5004.88) == "5.005 kHz"
+    assert format_frequency_hz(1_234_567.0) == "1.235 MHz"
+    assert format_frequency_hz(-5004.88) == "-5.005 kHz"
+    assert format_frequency_hz(5004.88, signed=True) == "+5.005 kHz"
+
+
+def test_hf_window_single_channel_ui_defaults_and_export(
+    qapp, fake_client: FakeSpectrumClient, tmp_path
+) -> None:
+    win = SpectrumHFWindow(client=fake_client)
+    try:
+        assert "HF" in win.windowTitle()
+        for absent in (
+            "ch1_check", "diff_check", "ratio_check",
+            "phase_plot", "phase_check", "waterfall_combo", "trace_channel_combo",
+        ):
+            assert not hasattr(win, absent), absent
+        assert win.ch0_check.isChecked() is True
+        assert win.current_profile()["id"] == "max54"
+        assert win.freq_stop_spin.maximum() == pytest.approx(2700.0)
+        assert win.freq_stop_spin.value() == pytest.approx(2700.0)
+        assert win.marker_table.horizontalHeaderItem(2).text() == "Freq"
+
+        win.ingest_frame(make_frame(ch0_peak_db=-6.0))
+        qapp.processEvents()
+        assert "CH0:" in win.peak_label.text()
+        assert "CH1" not in win.peak_label.text()
+        win._add_peak_marker()
+        assert win.marker_table.item(0, 2).text() == "5.005 kHz"
+        win._update_cursor(5004.88)
+        assert "CH0 -6.00 dBFS" in win.cursor_label.text()
+
+        # Auto frequency units: MHz marker with a 5.4 MSPS HF frame.
+        win._clear_markers()
+        win.ingest_frame(make_frame(rate=5400000))
+        win.add_marker_at_bin(1024)
+        qapp.processEvents()
+        assert win.marker_table.item(0, 2).text() == "1.350 MHz"
+
+        # Turning off CH0 live shows only Max/Min/Average traces.
+        win.max_check.setChecked(True)
+        win.ch0_check.setChecked(False)
+        qapp.processEvents()
+        assert win.curve0.isVisible() is False
+        assert win.max_curve.isVisible() is True
+        win.ch0_check.setChecked(True)
+        qapp.processEvents()
+        assert win.curve0.isVisible() is True
+
+        csv_path = tmp_path / "hf.csv"
+        win.export_csv(csv_path)
+        text = csv_path.read_text(encoding="utf-8")
+        assert "# hf_profile=max54" in text
+        assert "# mode=triple_interl" in text
+        assert "frequency_hz,ch0_dbfs,max_hold_dbfs,min_hold_dbfs,avg_dbfs" in text
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_hf_marker_select_and_delete(qapp, fake_client) -> None:
+    win = SpectrumHFWindow(client=fake_client)
+    try:
+        win.ingest_frame(make_frame())
+        win.add_marker_at_bin(205)
+        win.add_marker_at_bin(410)
+        qapp.processEvents()
+        assert len(win._markers) == 2
+        win.marker_table.selectRow(1)
+        qapp.processEvents()
+        assert win._selected_marker_index == 1
+        win.delete_marker_btn.click()
+        qapp.processEvents()
+        assert len(win._markers) == 1
+        assert win._markers[0]["bin"] == 205
+        assert win.marker_table.rowCount() == 1
+        assert win.delete_marker_btn.isEnabled() is False
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_hf_window_profiles_ranges_and_apply_commands(qapp, fake_client) -> None:
+    win = SpectrumHFWindow(client=fake_client)
+    try:
+        expected_modes = ["triple_interl", "dual_interl", "dual_interl", "triple_interl"]
+        expected_clocks = [216, 216, 144, 144]
+        expected_rates = [5400000, 3600000, 4800000, 7200000]
+        expected_nyq = [2700.0, 1800.0, 2400.0, 3600.0]
+        for idx in range(len(HF_PROFILES)):
+            win.profile_combo.setCurrentIndex(idx)
+            qapp.processEvents()
+            assert win.freq_stop_spin.maximum() == pytest.approx(expected_nyq[idx])
+            assert win.freq_stop_spin.value() == pytest.approx(expected_nyq[idx])
+            assert win._nyquist_khz() == pytest.approx(expected_nyq[idx])
+        win.profile_combo.setCurrentIndex(3)
+        win._select_combo_data(win.fft_combo, 2048)
+        win._select_combo_data(win.window_combo, "flattop")
+        win._select_combo_data(win.res_combo, 10)
+        win.avg_spin.setValue(8)
+        win.fps_spin.setValue(10)
+        win.apply_config()
+        commands = fake_client.commands
+        assert commands[:9] == [
+            "ADCMODE triple_interl",
+            "CLOCK 144",
+            "RES 10",
+            "FORMAT SPECTRUM",
+            "RATE 7200000",
+            "FFT 2048",
+            "WINDOW flattop",
+            "AVG 8",
+            "FPS 10",
+        ]
+        assert "HF applied" in win.status_label.text()
+        assert "mode=triple_interl" in win.status_label.text()
+        assert "rate=7200000" in win.status_label.text()
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
 def test_waterfall_image_uses_row_major(window: SpectrumWindow, qapp) -> None:
     window.ingest_frame(make_frame())
     qapp.processEvents()
@@ -545,7 +761,7 @@ def test_markers_peak_delta_and_clear(window: SpectrumWindow, qapp) -> None:
     assert window.marker_table.rowCount() == 2
     assert window.marker_table.item(1, 1).text() == "CH1"
     assert float(window.marker_table.item(1, 3).text()) == pytest.approx(-12.0, abs=0.02)
-    assert float(window.marker_table.item(1, 4).text()) == pytest.approx(0.0, abs=0.01)
+    assert window.marker_table.item(1, 4).text() == "0.0 Hz"
     assert float(window.marker_table.item(1, 5).text()) == pytest.approx(-6.0, abs=0.04)
     assert any(
         line.startswith("# marker M2") and "delta_db=" in line

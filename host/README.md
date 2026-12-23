@@ -23,26 +23,36 @@ stm32-spectrum spectrum --board 192.168.1.60 --data-port 5002
   packet/frame/loss counters.
 - `stm32spectrum/spectrum_math.py` — uint16 dBFS decode and peak/THD estimation.
 - `stm32spectrum/cli.py` — spectrum-only CLI:
-  - `spectrum` — launch the PySide6 desktop GUI (Qt imported only here)
+  - `spectrum` — launch the production dual-channel PySide6 GUI
+  - `hf` — launch the single-channel High-Frequency (max SPS) GUI
   - `info` — identity, channels and analyzer config
   - `status` — board status counters
   - `rate --hz` — set sample rate while idle
   - `sig ...` — PA4 test generator
   - `config` — set format/rate/FFT/window/averaging/fps while idle
 - `stm32spectrum/gui/spectrum_window.py`, `spectrum_app.py` — PySide6 desktop
-  spectrum window (dual-channel plot, dBFS/dBc, linear/log frequency, custom
+  spectrum window (dual-channel production GUI: dual-channel plot, dBFS/dBc, linear/log frequency, custom
   frequency Start/Stop + Full span, dockable Setup & Display panel, standard
   File/Setup/View/Help menus, toolbar with Connect/Stop/Default/Auto, optional
   legend toggle, crosshair cursor, spectrum/waterfall/marker-table toggles,
   peak/THD/cursor/phase readouts, CH1-CH0/ratio
   traces, numbered frequency/dB
-  markers with M1 deltas, CH0/CH1 Max Hold / Min Hold / linear-power Average
-  traces, waterfall + phase plot, CSV/PNG export, analyzer controls, PID lock).
+  markers with M1 deltas, selectable marker rows with Delete marker button or
+  Delete key, auto Hz/kHz/MHz frequency readouts, CH0/CH1 Max Hold / Min Hold /
+  linear-power Average traces, waterfall + phase plot, CSV/PNG export, analyzer
+  controls, PID lock).
+- `stm32spectrum/gui/spectrum_hf_window.py`, `spectrum_hf_app.py` — cloned
+  single-channel High-Frequency GUI (CH0-only, `CH0 live` toggle to hide the
+  live trace and show only Max/Min/Avg traces, auto Hz/kHz/MHz frequency
+  readouts/markers, selectable marker deletion, CH0-only spectrum/waterfall,
+  profiles for 5.4 MSPS max/2.7 MHz, 3.6/4.8 dual-interleaved fallbacks and
+  experimental 7.2 MSPS/3.6 MHz, ADC resolution/FFT/window/avg/fps controls,
+  CSV/PNG export, PID lock).
 - `stm32spectrum/spectrum_traces.py` — pure-Python marker interpolation/delta
   and hold/average trace math.
 - `stm32spectrum/pidlock.py`, `paths.py` — single-owner data-port lock.
 - `packaging/` — PyInstaller specs and portable Windows release builder
-  (`STM32-Spectrum.exe` + `stm32-spectrum-cli.exe`).
+  (`STM32-Spectrum.exe` + `STM32-Spectrum-HF.exe` + `stm32-spectrum-cli.exe`).
 - `tests/` — protocol, spectrum client/reassembly, math, CLI, PID lock and
   offscreen PySide6 GUI tests.
 

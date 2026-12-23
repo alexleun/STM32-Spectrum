@@ -1,9 +1,11 @@
 # M5 analog front end (AFE) — requirements, breadboard prototype and test plan
 
-Status: **planned / prototype not yet built**. This document is the design and
-bench plan for the M5 dual-channel analog front end between external signals
-and the NUCLEO-F746ZG ADC inputs (CH0=PA3/A0, CH1=PC0/A1). The M4 firmware,
-protocol and GUI are used unchanged for bring-up and characterization.
+Status: **suspended (2026-12-23) — planned / prototype not yet built**. This
+document is the design and bench plan for the M5 dual-channel analog front end
+between external signals and the NUCLEO-F746ZG ADC inputs (CH0=PA3/A0,
+CH1=PC0/A1). The M4 firmware, protocol and GUI are used unchanged for bring-up
+and characterization. Work is suspended while the ADC physical-limit trial
+([docs/adc_limit_trial/README.md](adc_limit_trial/README.md)) runs.
 
 ## 1. Scope and acceptance targets
 
