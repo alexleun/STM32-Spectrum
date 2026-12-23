@@ -15,9 +15,9 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -43,7 +43,7 @@ jobs:
           $gui = Start-Process -FilePath "dist\STM32-Spectrum-$version-win64\STM32-Spectrum.exe" -ArgumentList "--smoke", "2", "--no-connect" -Wait -PassThru
           if ($gui.ExitCode -ne 0) { throw "GUI smoke failed: $($gui.ExitCode)" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: STM32-Spectrum-win64
           path: dist/STM32-Spectrum-*-win64.zip
