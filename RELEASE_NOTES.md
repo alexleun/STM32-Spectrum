@@ -1,11 +1,11 @@
-# STM32-Spectrum — release notes (firmware 1.3.0, host 0.3.0)
+# STM32-Spectrum — release notes (firmware 1.3.0, host 0.4.0)
 
 Dual-channel simultaneous-sampling spectrum analyzer firmware for the
 **NUCLEO-F746ZG** (STM32F746ZGT6, Cortex-M7) with on-board FFT analysis,
 Ethernet/UDP raw and spectrum streams, a PA4 test-tone generator, and a
 Windows 11 PySide6 desktop spectrum GUI.
 
-## Unreleased — HF single-channel GUI and firmware variant
+## 0.4.0 — HF single-channel GUI and firmware variant
 
 - Added opt-in single-channel High-Frequency firmware variant (`build.cmd -Hf`):
   5.4 MSPS triple-interleaved default (2.7 MHz Nyquist), 3.6/4.8 MSPS dual

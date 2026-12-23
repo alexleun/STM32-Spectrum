@@ -7,6 +7,12 @@ listed alongside each release.
 
 ## [Unreleased]
 
+### Changed
+
+- Nothing yet.
+
+## [0.4.0] - 2026-12-23
+
 ### Added
 - Single-channel High-Frequency firmware variant (`build.cmd -Hf` /
   `SPECTRUM_HF_SINGLE`): default 5.4 MSPS ADC1+2+3 triple-interleaved /
@@ -85,5 +91,6 @@ First public release: firmware **1.3.0** and host package **0.3.0**.
   [README.md](README.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md).
 - OpenSpec: all capability specs pass strict validation.
 
-[Unreleased]: https://github.com/alexleun/STM32-Spectrum/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/alexleun/STM32-Spectrum/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/alexleun/STM32-Spectrum/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/alexleun/STM32-Spectrum/releases/tag/v0.3.0

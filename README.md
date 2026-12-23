@@ -32,7 +32,8 @@ Setup & Display panel.*
 ## Current status
 
 **M0–M4 are complete and bench-verified** on the NUCLEO-F746ZG; the current
-public release ships **firmware 1.3.0** and **host 0.3.0**:
+public release ships **firmware 1.3.0** and **host 0.4.0** (adding the opt-in
+HF single-channel firmware variant/GUI and marker/readout refinements):
 
 - Dual-channel ADC1+ADC2 simultaneous acquisition at **100 / 200 / 500 kSPS
   and 1 MSPS per channel** (216 MHz SYSCLK, 27 MHz ADC clock).
@@ -219,7 +220,7 @@ correlation, skew near 0 µs.
 
 Use a prebuilt package from
 [GitHub Releases](https://github.com/alexleun/STM32-Spectrum/releases) (extract
-`STM32-Spectrum-0.3.0-win64.zip`, run `STM32-Spectrum.exe`; `STM32-Spectrum-HF.exe`
+`STM32-Spectrum-0.4.0-win64.zip`, run `STM32-Spectrum.exe`; `STM32-Spectrum-HF.exe`
 and `stm32-spectrum-cli.exe` are included), or install from source. Install the
 Qt extra once:
 
@@ -324,7 +325,7 @@ compact|dashboard`, `reset`, and debug hooks (`debug fault`, `debug stall`,
 
 ## Verification highlights
 
-Bench results on NUCLEO-F746ZG, 2026-12-22/23 (firmware 1.3.0, host 0.3.0):
+Bench results on NUCLEO-F746ZG, 2026-12-22/23 (firmware 1.3.0, host 0.4.0):
 
 | Test | Result |
 |---|---|
@@ -339,7 +340,7 @@ Bench results on NUCLEO-F746ZG, 2026-12-22/23 (firmware 1.3.0, host 0.3.0):
 | ADC trial (archived) | 12-bit 2.4 MSPS/ADC @36 MHz; 2.7 MSPS rejected at 12-bit; 10-bit 2.6667 MSPS; single-channel FFT 3.6/5.4 MSPS near-clean; 7.2 MSPS CPU-limited |
 | Update rate | 12.11 fps (100 kSPS/4096), 14.31 fps (1 MSPS/4096), 12.23 fps (100 kSPS/2048) |
 | GUI markers/traces/export | Auto Hz/kHz/MHz readouts, marker select/delete, HF CH0 live toggle, max/min hold, linear-power average, CSV/PNG, tests |
-| Portable packaging | `STM32-Spectrum-0.3.0-win64.zip` includes `STM32-Spectrum.exe`, `STM32-Spectrum-HF.exe`, `stm32-spectrum-cli.exe`; HF exe smoke passed |
+| Portable packaging | `STM32-Spectrum-0.4.0-win64.zip` includes `STM32-Spectrum.exe`, `STM32-Spectrum-HF.exe`, `stm32-spectrum-cli.exe`; HF exe smoke passed |
 | Host tests | **63 passed** |
 | OpenSpec | **10 specs pass strict validation** |
 
