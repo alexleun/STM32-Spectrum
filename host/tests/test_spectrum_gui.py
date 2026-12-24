@@ -1607,6 +1607,9 @@ def test_hf_reference_round_trip_ch0_live_and_errors(
 
     win = SpectrumHFWindow(client=fake_client)
     try:
+        win._status_override_until = 0.0
+        win._refresh_status()
+        assert "profile=hf" in win.status_label.text() or "profile=" in win.status_label.text()
         assert win.ref_check.isEnabled() is False
         with pytest.raises(RuntimeError, match="no spectrum frame"):
             win.save_reference_capture(tmp_path / "none.spectrum-ref.json")
