@@ -62,6 +62,15 @@ archived changes `2026-12-23-add-single-channel-hf-gui` and
 `2026-12-23-refine-spectrum-gui-usability`; production firmware/GUI defaults
 remain unchanged.
 
+### GUI project/reference/waterfall workflows — implemented and archived
+
+Added project save/load (all GUI/analyzer/display/trace/marker/waterfall
+settings), reference capture save/load overlays, setup > rename channels,
+marker-channel selector including live-vs-reference deltas, quick-access toolbar
+buttons and timestamped colourful waterfall history/logging (1–86400 s with
+adaptive decimation, colour maps/Grayscale and dBFS colour legend). Archived as
+`2026-12-24-add-gui-project-reference`; production firmware defaults unchanged.
+
 ## Suspended
 
 ### M5 — Analog front end — suspended (hardware development)

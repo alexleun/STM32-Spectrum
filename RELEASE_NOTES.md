@@ -1,9 +1,29 @@
-# STM32-Spectrum — release notes (firmware 1.3.0, host 0.4.0)
+# STM32-Spectrum — release notes (firmware 1.3.0, host 0.5.0)
 
 Dual-channel simultaneous-sampling spectrum analyzer firmware for the
 **NUCLEO-F746ZG** (STM32F746ZGT6, Cortex-M7) with on-board FFT analysis,
-Ethernet/UDP raw and spectrum streams, a PA4 test-tone generator, and a
-Windows 11 PySide6 desktop spectrum GUI.
+Ethernet/UDP raw and spectrum streams, a PA4 test-tone generator, and
+Windows 11 PySide6 production/HF desktop spectrum GUIs.
+
+## 0.5.0 — Project settings, reference captures, markers and waterfall
+
+- Added Save/Load Project (`*.spectrum-project.json`) to both GUIs, restoring
+  connection address, analyzer/profile, display/range, trace, view, marker,
+  channel-name and waterfall settings; loading validates the file and
+  reconfigures a connected board while preserving stream state.
+- Added Save/Load Reference Capture (`*.spectrum-ref.json`), Clear Reference
+  and a Reference visibility toggle to overlay captured CH0/CH1 spectra (CH0
+  only in the HF GUI) with metadata validation and dBFS/dBc/log-axis handling.
+- Added Setup > Rename Channels for live/reference channel names (persisted in
+  projects and reflected in legends/readouts/markers) and a marker-channel
+  selector supporting reference-channel markers and live-vs-reference deltas.
+- Added quick-access toolbar buttons for Peak marker, channel display
+  enable/disable, view enable/disable and Max/Min hold, synchronized with the
+  existing panel controls.
+- Added configurable waterfall history duration (1–86400 s), timestamp axis,
+  colour maps or **Grayscale** selection with toggleable dBFS colour legend,
+  adaptive bounded history for long site-walk logging, and compressed waterfall
+  log Save/Load/Clear (`*.spectrum-waterfall.json.gz`).
 
 ## 0.4.0 — HF single-channel GUI and firmware variant
 

@@ -11,6 +11,35 @@ listed alongside each release.
 
 - Nothing yet.
 
+## [0.5.0] - 2026-12-24
+
+### Added
+
+- Project save/load in both GUIs (`*.spectrum-project.json`): restores all
+  connection, analyzer/profile, display/range, trace, view and marker settings
+  with validation and board reconfiguration when connected.
+- Reference capture save/load/clear (`*.spectrum-ref.json`) in both GUIs:
+  overlays previously captured CH0/CH1 (or HF CH0) spectra as toggleable dashed
+  reference curves with metadata, dBFS/dBc and log-axis handling.
+- Channel renaming via Setup > Rename Channels for live and reference channels,
+  persisted in project files and reflected across checkboxes, legends, readouts
+  and markers.
+- Marker-channel selector (live and reference channels) with reference-marker
+  readings/bin spacing, Peak/click reference markers and live-vs-reference
+  marker delta comparisons.
+- Quick-access toolbar buttons for Peak marker, channel display
+  (CH0/CH1/Ref production, CH0/Ref HF), views (Spectrum/Waterfall/Markers/Phase)
+  and Max/Min hold, synchronized with panel checkboxes and custom names.
+- Configurable waterfall history duration (1–86400 s), timestamp axis toggle,
+  colourful selectable colour maps, toggleable dBFS colour legend, adaptive
+  bounded history for long logging, and compressed Save/Load/Clear waterfall
+  logs (`*.spectrum-waterfall.json.gz`); waterfall settings persist in projects.
+
+### Changed
+
+- `README.md`, `host/README.md` and release notes document project and
+  reference-capture workflows.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added
@@ -91,6 +120,7 @@ First public release: firmware **1.3.0** and host package **0.3.0**.
   [README.md](README.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md).
 - OpenSpec: all capability specs pass strict validation.
 
-[Unreleased]: https://github.com/alexleun/STM32-Spectrum/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/alexleun/STM32-Spectrum/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/alexleun/STM32-Spectrum/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/alexleun/STM32-Spectrum/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/alexleun/STM32-Spectrum/releases/tag/v0.3.0

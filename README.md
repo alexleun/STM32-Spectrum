@@ -32,8 +32,10 @@ Setup & Display panel.*
 ## Current status
 
 **M0–M4 are complete and bench-verified** on the NUCLEO-F746ZG; the current
-public release ships **firmware 1.3.0** and **host 0.4.0** (adding the opt-in
-HF single-channel firmware variant/GUI and marker/readout refinements):
+public release ships **firmware 1.3.0** and **host 0.5.0** (adding GUI project
+save/load, reference captures/markers, channel renaming, quick toolbar
+actions and timestamped colourful waterfall logging on top of the opt-in HF
+single-channel firmware variant/GUI):
 
 - Dual-channel ADC1+ADC2 simultaneous acquisition at **100 / 200 / 500 kSPS
   and 1 MSPS per channel** (216 MHz SYSCLK, 27 MHz ADC clock).
@@ -163,6 +165,24 @@ accepts v8 magnitude-only frames).
   - per-channel Max Hold, Min Hold and linear-power Average traces with Clear
   - CH0/CH1 waterfall history and phase plot (v9 frames)
   - rate, FFT size, window, averaging and fps controls with stop/apply/restart
+  - custom channel names via Setup > Rename Channels (live and reference
+    channels, persisted in projects and reflected in legends/readouts/markers)
+  - marker channel selector for live CH0/CH1 and loaded reference CH0/CH1,
+    enabling live-vs-reference marker comparisons with M1-relative deltas
+  - quick-access toolbar buttons for Peak marker, channel display
+    enable/disable, Spectrum/Waterfall/Markers/Phase views and Max/Min hold,
+    two-way synchronized with the panel controls
+  - Save/Load Project (`*.spectrum-project.json`) restoring connection,
+    channel names, analyzer, display/range, trace, view and marker settings and
+    re-applying analyzer settings to a connected board
+  - Save/Load Reference Capture (`*.spectrum-ref.json`) to overlay captured
+    CH0/CH1 spectrum traces as dashed reference curves with a Reference toggle
+    and Clear Reference; captures keep metadata, magnitudes and optional phase
+  - Waterfall history duration 1–86400 s, absolute/relative timestamp axis,
+    colour maps or **Grayscale** selection plus toggleable dBFS colour legend,
+    and Save/Load/Clear compressed waterfall logs
+    (`*.spectrum-waterfall.json.gz`) with adaptive row decimation for long
+    site-walk logging
   - Export CSV (current frame + markers/traces metadata) and Save PNG screenshot
 - **High-Frequency single-channel GUI** (`stm32-spectrum hf` or
   `python -m stm32spectrum.gui.spectrum_hf_app`, packaged as
@@ -170,7 +190,12 @@ accepts v8 magnitude-only frames).
   HF profile/ADC clock/resolution controls, dynamic frequency spans up to
   2700/3600 kHz, auto Hz/kHz/MHz readouts, selectable/deletable markers,
   `CH0 live` toggle (hide live trace to show only Max/Min/Average traces),
-  CSV/PNG export and the shared PID lock.
+  custom CH0/reference channel names, marker-channel selector for live CH0 vs
+  reference comparisons, quick-access toolbar buttons for Peak marker, CH0/Ref
+  display, views and Max/Min hold, project save/load
+  (`*.spectrum-project.json`), CH0 reference capture save/load/clear overlays,
+  configurable timestamped colourful CH0 waterfall with colour legend and
+  compressed waterfall log save/load, CSV/PNG export and the shared PID lock.
 - **Raw bench tools:** `tools/udp_receiver.py` and `tools/spectrum_check.py`.
   If the board is left in `FORMAT SPECTRUM`, both tools issue `STOP` +
   `FORMAT RAW` before capturing.
@@ -220,7 +245,7 @@ correlation, skew near 0 µs.
 
 Use a prebuilt package from
 [GitHub Releases](https://github.com/alexleun/STM32-Spectrum/releases) (extract
-`STM32-Spectrum-0.4.0-win64.zip`, run `STM32-Spectrum.exe`; `STM32-Spectrum-HF.exe`
+`STM32-Spectrum-0.5.0-win64.zip`, run `STM32-Spectrum.exe`; `STM32-Spectrum-HF.exe`
 and `stm32-spectrum-cli.exe` are included), or install from source. Install the
 Qt extra once:
 
@@ -263,7 +288,7 @@ python -m pytest host\tests -q
 ```
 
 The suite includes protocol v7/v8/v9, fixtures/reassembly/client, CLI, peak/THD
-math, PID lock, export/phase math and offscreen PySide6 GUI tests (63 tests
+math, PID lock, export/phase math and offscreen PySide6 GUI tests (107 tests
 currently passing).
 
 ## Hardware
@@ -325,7 +350,7 @@ compact|dashboard`, `reset`, and debug hooks (`debug fault`, `debug stall`,
 
 ## Verification highlights
 
-Bench results on NUCLEO-F746ZG, 2026-12-22/23 (firmware 1.3.0, host 0.4.0):
+Bench results on NUCLEO-F746ZG, 2026-12-22/24 (firmware 1.3.0, host 0.5.0):
 
 | Test | Result |
 |---|---|
@@ -340,8 +365,8 @@ Bench results on NUCLEO-F746ZG, 2026-12-22/23 (firmware 1.3.0, host 0.4.0):
 | ADC trial (archived) | 12-bit 2.4 MSPS/ADC @36 MHz; 2.7 MSPS rejected at 12-bit; 10-bit 2.6667 MSPS; single-channel FFT 3.6/5.4 MSPS near-clean; 7.2 MSPS CPU-limited |
 | Update rate | 12.11 fps (100 kSPS/4096), 14.31 fps (1 MSPS/4096), 12.23 fps (100 kSPS/2048) |
 | GUI markers/traces/export | Auto Hz/kHz/MHz readouts, marker select/delete, HF CH0 live toggle, max/min hold, linear-power average, CSV/PNG, tests |
-| Portable packaging | `STM32-Spectrum-0.4.0-win64.zip` includes `STM32-Spectrum.exe`, `STM32-Spectrum-HF.exe`, `stm32-spectrum-cli.exe`; HF exe smoke passed |
-| Host tests | **63 passed** |
+| Portable packaging | `STM32-Spectrum-0.5.0-win64.zip` includes `STM32-Spectrum.exe`, `STM32-Spectrum-HF.exe`, `stm32-spectrum-cli.exe`; HF exe smoke passed |
+| Host tests | **107 passed** |
 | OpenSpec | **10 specs pass strict validation** |
 
 Remaining measurement limitation: the NUCLEO analog inputs are unbuffered,
@@ -363,6 +388,7 @@ tools/                    udp_receiver.py, spectrum_check.py, adc_limit_trial.py
 host/                     Python host app core/CLI/GUI + tests
   stm32spectrum/protocol.py    v7 raw / v8+v9 spectrum packet/HELLO parsing and builders
   stm32spectrum/spectrum_client.py, spectrum_math.py, spectrum_traces.py
+  stm32spectrum/spectrum_project.py, spectrum_waterfall.py  project/reference/waterfall persistence
   stm32spectrum/cli.py         spectrum-only CLI (spectrum/hf/info/status/rate/sig/config)
   stm32spectrum/gui/spectrum_window.py, spectrum_app.py  production PySide6 GUI
   stm32spectrum/gui/spectrum_hf_window.py, spectrum_hf_app.py  cloned HF CH0 GUI

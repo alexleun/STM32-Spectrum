@@ -11,6 +11,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton
 
 from stm32spectrum import protocol as p
+from stm32spectrum import spectrum_project as sp
+from stm32spectrum import spectrum_waterfall as wf
 from stm32spectrum.gui import spectrum_app
 from stm32spectrum.gui.spectrum_hf_window import HF_PROFILES, SpectrumHFWindow
 from stm32spectrum.gui.spectrum_window import SpectrumWindow, format_frequency_hz
@@ -176,7 +178,7 @@ def test_window_ingests_frame_and_updates_plot_peak_waterfall(
     assert "CH0 -6.00 dBFS" in window.cursor_label.text()
     assert "CH1 -12.00 dBFS" in window.cursor_label.text()
     assert window._waterfall[-1, 205] == pytest.approx(-6.0)
-    assert window.waterfall_img.image.shape == (80, 2049)
+    assert window.waterfall_img.image.shape == (1, 2049)
 
     # CH1 visibility hides only CH1.
     window.ch1_check.setChecked(False)
@@ -720,7 +722,7 @@ def test_waterfall_image_uses_row_major(window: SpectrumWindow, qapp) -> None:
     window.ingest_frame(make_frame())
     qapp.processEvents()
     assert window.waterfall_img.axisOrder == "row-major"
-    assert window.waterfall_img.image.shape == (80, 2049)
+    assert window.waterfall_img.image.shape == (1, 2049)
     assert window.waterfall_plot.getAxis("bottom").labelText == "Frequency"
     assert window.waterfall_plot.getAxis("left").labelText == "History"
 
@@ -862,6 +864,357 @@ def test_status_refresh_and_close_cleanup(
     assert fake_client.commands[-1] == "STOP"
 
 
+def test_quick_toolbar_buttons_sync_production(window: SpectrumWindow, qapp) -> None:
+    assert window.peak_marker_toolbar_btn.text() == "Peak marker"
+    assert window.ch0_display_btn.text() == "CH0"
+    assert window.ch1_display_btn.text() == "CH1"
+    assert window.ref_display_btn.isEnabled() is False
+    window.ingest_frame(make_frame())
+    qapp.processEvents()
+
+    window.ch1_display_btn.click()
+    qapp.processEvents()
+    assert window.ch1_check.isChecked() is False
+    assert window.curve1.isVisible() is False
+    window.ch1_check.setChecked(True)
+    qapp.processEvents()
+    assert window.ch1_display_btn.isChecked() is True
+
+    window.waterfall_view_btn.click()
+    qapp.processEvents()
+    assert window.show_waterfall_check.isChecked() is False
+    assert window.waterfall_plot.isHidden() is True
+    window.show_waterfall_check.setChecked(True)
+    assert window.waterfall_view_btn.isChecked() is True
+    window.phase_view_btn.click()
+    assert window.phase_check.isChecked() is False
+    window.phase_check.setChecked(True)
+    window.markers_view_btn.click()
+    assert window.show_markers_check.isChecked() is False
+    window.show_markers_check.setChecked(True)
+    window.spectrum_view_btn.click()
+    assert window.show_spectrum_check.isChecked() is False
+    window.show_spectrum_check.setChecked(True)
+
+    window.max_hold_btn.click()
+    qapp.processEvents()
+    assert window.max_check.isChecked() is True
+    window.min_check.setChecked(True)
+    qapp.processEvents()
+    assert window.min_hold_btn.isChecked() is True
+
+    window.peak_marker_toolbar_btn.click()
+    qapp.processEvents()
+    assert len(window._markers) == 1
+    assert window._markers[0]["channel"] == 0
+
+    window.set_channel_names({"ch0": "DUT", "ch1": "Monitor", "ref0": "Golden"})
+    assert window.ch0_display_btn.text() == "DUT"
+    assert window.ch1_display_btn.text() == "Monitor"
+    assert window.ref_display_btn.text() == "Golden"
+
+
+def test_quick_toolbar_buttons_sync_hf(
+    qapp, fake_client: FakeSpectrumClient, tmp_path
+) -> None:
+    win = SpectrumHFWindow(client=fake_client)
+    try:
+        assert win.peak_marker_toolbar_btn.text() == "Peak marker"
+        assert win.ch0_display_btn.text() == "CH0"
+        assert win.ref_display_btn.isEnabled() is False
+        assert not hasattr(win, "ch1_display_btn")
+        assert not hasattr(win, "phase_view_btn")
+        win.ingest_frame(make_frame(rate=5400000, fft_size=1024))
+        win.ch0_display_btn.click()
+        qapp.processEvents()
+        assert win.ch0_check.isChecked() is False
+        assert win.curve0.isVisible() is False
+        win.ch0_check.setChecked(True)
+        assert win.ch0_display_btn.isChecked() is True
+
+        win.waterfall_view_btn.click()
+        assert win.show_waterfall_check.isChecked() is False
+        win.show_waterfall_check.setChecked(True)
+        win.markers_view_btn.click()
+        assert win.show_markers_check.isChecked() is False
+        win.show_markers_check.setChecked(True)
+        win.spectrum_view_btn.click()
+        assert win.show_spectrum_check.isChecked() is False
+        win.show_spectrum_check.setChecked(True)
+
+        win.max_hold_btn.click()
+        assert win.max_check.isChecked() is True
+        win.min_check.setChecked(True)
+        assert win.min_hold_btn.isChecked() is True
+
+        ref_path = tmp_path / "hf-toolbar-ref.spectrum-ref.json"
+        win.save_reference_capture(ref_path)
+        win.load_reference_capture(ref_path)
+        qapp.processEvents()
+        assert win.ref_display_btn.isEnabled() is True
+        assert win.ref_display_btn.isChecked() is True
+        win.ref_display_btn.click()
+        qapp.processEvents()
+        assert win.ref_check.isChecked() is False
+        assert win.ref_curve0.isVisible() is False
+        win.ref_check.setChecked(True)
+        assert win.ref_display_btn.isChecked() is True
+
+        win.marker_channel_combo.setCurrentIndex(
+            win.marker_channel_combo.findData("ref0")
+        )
+        win.peak_marker_toolbar_btn.click()
+        qapp.processEvents()
+        assert win._markers
+        assert win._markers[-1]["channel"] == "ref0"
+        win.clear_reference()
+        assert win.ref_display_btn.isEnabled() is False
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_waterfall_history_timestamps_colors_legend_and_persistence(
+    window: SpectrumWindow, qapp, tmp_path, monkeypatch
+) -> None:
+    from stm32spectrum.gui import spectrum_window as sw
+
+    assert window.waterfall_history_spin.value() == 60
+    assert window._waterfall_history.history_seconds == 60.0
+    window.waterfall_history_spin.setValue(120)
+    qapp.processEvents()
+    assert window._waterfall_history.history_seconds == 120.0
+    _x_range, y_range = window.waterfall_plot.viewRange()
+    assert y_range[0] == pytest.approx(-120.0)
+    assert y_range[1] == pytest.approx(0.0)
+
+    base = 1_700_000_000.0
+    frame1 = replace(
+        make_frame(frame_seq=1, ch0_peak_db=-6.0, ch1_peak_db=-12.0),
+        received_at=base,
+    )
+    frame2 = replace(
+        make_frame(frame_seq=2, ch0_peak_db=-20.0, ch1_peak_db=-24.0),
+        received_at=base + 5.0,
+    )
+    window.ingest_frame(frame1)
+    qapp.processEvents()
+    assert window._waterfall_history.count == 1
+    assert window._waterfall_history.timestamps() == [base]
+    assert window._waterfall.shape == (1, 2049)
+    assert window.waterfall_img.image.shape == (1, 2049)
+    assert float(window._waterfall[0, 205]) == pytest.approx(-6.0, abs=0.02)
+    assert window.waterfall_time_axis.use_timestamps is True
+    ticks = window.waterfall_time_axis.tickStrings([0.0, -10.0], 1.0, 10.0)
+    assert ticks[0] == time.strftime("%H:%M:%S", time.localtime(base))
+    assert ticks[1] == time.strftime("%H:%M:%S", time.localtime(base - 10.0))
+
+    window.waterfall_timestamp_check.setChecked(False)
+    qapp.processEvents()
+    assert window.waterfall_time_axis.use_timestamps is False
+    assert window.waterfall_time_axis.tickStrings([0.0, -10.0], 1.0, 10.0) == [
+        "0",
+        "-10",
+    ]
+    window.waterfall_timestamp_check.setChecked(True)
+    qapp.processEvents()
+
+    turbo_colors = window.waterfall_legend.colormap_colors()
+    window._select_combo_data(window.waterfall_colormap_combo, "jet")
+    qapp.processEvents()
+    assert window.waterfall_legend.colormap_name == "jet"
+    assert window.waterfall_legend.colormap_colors() != turbo_colors
+    assert window.waterfall_legend.grab().isNull() is False
+    window._select_combo_data(window.waterfall_colormap_combo, "grayscale")
+    qapp.processEvents()
+    assert window.waterfall_colormap_combo.currentText() == "Grayscale"
+    assert window.waterfall_legend.colormap_name == "grayscale"
+    assert all(
+        r == g == b
+        for r, g, b in window.waterfall_legend.colormap_colors()
+    )
+    window._select_combo_data(window.waterfall_colormap_combo, "jet")
+    qapp.processEvents()
+    window.waterfall_legend_check.setChecked(False)
+    qapp.processEvents()
+    assert window.waterfall_legend.isHidden() is True
+    window.waterfall_legend_check.setChecked(True)
+    qapp.processEvents()
+    assert window.waterfall_legend.isHidden() is False
+    window.show_waterfall_check.setChecked(False)
+    qapp.processEvents()
+    assert window.waterfall_panel.isHidden() is True
+    assert window.waterfall_plot.isHidden() is True
+    assert window.waterfall_legend.isHidden() is True
+    window.show_waterfall_check.setChecked(True)
+    qapp.processEvents()
+    assert window.waterfall_panel.isHidden() is False
+    assert window.waterfall_plot.isHidden() is False
+    assert window.waterfall_legend.isHidden() is False
+
+    window.ingest_frame(frame2)
+    qapp.processEvents()
+    assert window._waterfall_history.count == 2
+    assert window._waterfall.shape == (2, 2049)
+    assert window.waterfall_time_axis.latest_ts == pytest.approx(base + 5.0)
+    window.waterfall_combo.setCurrentIndex(window.waterfall_combo.findData(1))
+    qapp.processEvents()
+    assert float(window._waterfall[-1, 205]) == pytest.approx(-24.0, abs=0.02)
+    window.waterfall_combo.setCurrentIndex(window.waterfall_combo.findData(0))
+    qapp.processEvents()
+
+    path = tmp_path / "site.spectrum-waterfall.json.gz"
+    capture = window.save_waterfall_capture(path)
+    assert path.exists()
+    assert capture.source_gui == sp.GUI_PRODUCTION
+    assert capture.history.count == 2
+    assert capture.history.channels == 2
+    assert capture.history.timestamps() == [base, base + 5.0]
+
+    # Trimming by history time removes rows older than the selected window.
+    window.waterfall_history_spin.setValue(2)
+    qapp.processEvents()
+    assert window._waterfall_history.history_seconds == 2.0
+    assert window._waterfall_history.count == 1
+    assert window._waterfall_history.timestamps() == [base + 5.0]
+    window.waterfall_history_spin.setValue(60)
+    qapp.processEvents()
+
+    window.clear_waterfall()
+    assert window._waterfall_history.count == 0
+    assert window._waterfall.shape[0] == 0
+    monkeypatch.setattr(
+        sw.QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(tmp_path / "empty.spectrum-waterfall.json.gz"), ""),
+    )
+    window._on_save_waterfall()
+    assert "Waterfall error" in window.status_label.text()
+    assert "no waterfall data" in window.status_label.text()
+
+    window.load_waterfall_capture(path)
+    qapp.processEvents()
+    assert window._waterfall_history.count == 2
+    assert window._waterfall_history.timestamps() == [base, base + 5.0]
+    assert window._waterfall.shape == (2, 2049)
+    assert float(window._waterfall[0, 205]) == pytest.approx(-6.0, abs=0.02)
+    assert window._waterfall_sample_rate_hz == 100000
+    assert window._waterfall_fft_size == 4096
+    assert "Loaded waterfall" in window.status_label.text()
+    assert "2 rows" in window.status_label.text()
+
+    bad = tmp_path / "bad.spectrum-waterfall.json.gz"
+    bad.write_bytes(b"not gzip")
+    monkeypatch.setattr(
+        sw.QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(bad), "")
+    )
+    window._on_load_waterfall()
+    assert "Waterfall error" in window.status_label.text()
+    assert window._waterfall_history.count == 2
+
+    hf_history = wf.WaterfallHistory(channels=1, bins=2049, history_seconds=60.0)
+    hf_history.append(base, make_frame().mag_ch0)
+    hf_path = tmp_path / "hf.spectrum-waterfall.json.gz"
+    wf.save_waterfall_file(
+        hf_path,
+        wf.make_waterfall_capture(
+            hf_history,
+            source_gui=sp.GUI_HF,
+            sample_rate_hz=5400000,
+            fft_size=4096,
+        ),
+    )
+    with pytest.raises(sp.SpectrumFileError, match="expected"):
+        window.load_waterfall_capture(hf_path)
+    assert window._waterfall_history.count == 2
+
+    # Waterfall settings are part of project save/load.
+    window.waterfall_history_spin.setValue(30)
+    window._select_combo_data(window.waterfall_colormap_combo, "plasma")
+    window.waterfall_legend_check.setChecked(False)
+    window.waterfall_timestamp_check.setChecked(False)
+    project_path = tmp_path / "waterfall-settings.spectrum-project.json"
+    window.save_project(project_path)
+    window._apply_waterfall_settings(dict(sp.WATERFALL_DEFAULTS))
+    assert window.waterfall_history_spin.value() == 60
+    assert window.waterfall_colormap_combo.currentData() == "turbo"
+    window.load_project(project_path)
+    qapp.processEvents()
+    assert window.waterfall_history_spin.value() == 30
+    assert window._waterfall_history.history_seconds == 30.0
+    assert window.waterfall_colormap_combo.currentData() == "plasma"
+    assert window._waterfall_colormap_name == "plasma"
+    assert window.waterfall_legend_check.isChecked() is False
+    assert window.waterfall_legend.isHidden() is True
+    assert window.waterfall_timestamp_check.isChecked() is False
+    _x_range, y_range = window.waterfall_plot.viewRange()
+    assert y_range[0] == pytest.approx(-30.0)
+
+
+def test_hf_waterfall_single_channel_colors_and_save_load(
+    qapp, fake_client: FakeSpectrumClient, tmp_path
+) -> None:
+    win = SpectrumHFWindow(client=fake_client)
+    try:
+        assert win._waterfall_history.channels == 1
+        base = 1_700_100_000.0
+        win.ingest_frame(
+            replace(
+                make_frame(rate=5400000, fft_size=1024, ch0_peak_db=-6.0),
+                received_at=base,
+            )
+        )
+        qapp.processEvents()
+        assert win._waterfall_history.count == 1
+        assert win._waterfall.shape == (1, 513)
+        assert win.waterfall_img.image.shape == (1, 513)
+        assert float(win._waterfall[0, 102]) == pytest.approx(-6.0, abs=0.02)
+        assert win.waterfall_legend.colormap_name == "turbo"
+        win._select_combo_data(win.waterfall_colormap_combo, "viridis")
+        qapp.processEvents()
+        assert win.waterfall_legend.colormap_name == "viridis"
+        win.waterfall_history_spin.setValue(3600)
+        qapp.processEvents()
+        assert win._waterfall_history.history_seconds == 3600.0
+        _x_range, y_range = win.waterfall_plot.viewRange()
+        assert y_range[0] == pytest.approx(-3600.0)
+
+        path = tmp_path / "hf.spectrum-waterfall.json.gz"
+        capture = win.save_waterfall_capture(path)
+        assert capture.source_gui == sp.GUI_HF
+        assert capture.history.channels == 1
+        assert capture.history.bins == 513
+        win.clear_waterfall()
+        assert win._waterfall_history.count == 0
+        loaded = win.load_waterfall_capture(path)
+        qapp.processEvents()
+        assert loaded.source_gui == sp.GUI_HF
+        assert win._waterfall_history.channels == 1
+        assert win._waterfall_history.count == 1
+        assert win._waterfall.shape == (1, 513)
+        assert win.waterfall_history_spin.value() == 3600
+        assert "Loaded waterfall" in win.status_label.text()
+
+        prod_history = wf.WaterfallHistory(channels=1, bins=513, history_seconds=60.0)
+        prod_history.append(base, make_frame(fft_size=1024).mag_ch0)
+        prod_path = tmp_path / "prod.spectrum-waterfall.json.gz"
+        wf.save_waterfall_file(
+            prod_path,
+            wf.make_waterfall_capture(
+                prod_history,
+                source_gui=sp.GUI_PRODUCTION,
+                sample_rate_hz=100000,
+                fft_size=1024,
+            ),
+        )
+        with pytest.raises(sp.SpectrumFileError, match="expected"):
+            win.load_waterfall_capture(prod_path)
+        assert win._waterfall_history.count == 1
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
 def test_spectrum_app_lock_refusal_is_visible(qapp, monkeypatch) -> None:
     messages: list[str] = []
     monkeypatch.setattr(
@@ -876,3 +1229,604 @@ def test_spectrum_app_lock_refusal_is_visible(qapp, monkeypatch) -> None:
     )
     assert spectrum_app.run(board="127.0.0.1", smoke_seconds=0.01) == 1
     assert messages and "capture pid 123 is running" in messages[0]
+
+
+def test_production_project_save_load_round_trip_and_board_apply(
+    window: SpectrumWindow,
+    fake_client: FakeSpectrumClient,
+    qapp,
+    tmp_path,
+) -> None:
+    window._select_combo_data(window.rate_combo, 500000)
+    window._select_combo_data(window.fft_combo, 2048)
+    window._select_combo_data(window.window_combo, "flattop")
+    window.avg_spin.setValue(8)
+    window.fps_spin.setValue(10)
+    window.amp_combo.setCurrentText("dBc")
+    window.log_check.setChecked(True)
+    window.legend_check.setChecked(True)
+    window.cursor_check.setChecked(False)
+    window.ch0_check.setChecked(True)
+    window.ch1_check.setChecked(False)
+    window.diff_check.setChecked(True)
+    window.ratio_check.setChecked(False)
+    window.phase_check.setChecked(False)
+    window.waterfall_combo.setCurrentIndex(window.waterfall_combo.findData(1))
+    window.freq_start_spin.setValue(10.0)
+    window.freq_stop_spin.setValue(200.0)
+    window.trace_channel_combo.setCurrentIndex(window.trace_channel_combo.findData(1))
+    window.max_check.setChecked(True)
+    window.min_check.setChecked(False)
+    window.avg_check.setChecked(True)
+    window.avg_frames_spin.setValue(32)
+    window.marker_click_check.setChecked(True)
+    window.show_spectrum_check.setChecked(True)
+    window.show_waterfall_check.setChecked(False)
+    window.show_markers_check.setChecked(True)
+    window.controls_action.setChecked(False)
+    window.ingest_frame(make_frame(rate=500000, fft_size=2048))
+    window.add_marker_at_bin(100, 0)
+    window.add_marker_at_bin(200, 1)
+    qapp.processEvents()
+
+    project_path = tmp_path / "prod.spectrum-project.json"
+    window.save_project(project_path)
+    raw = sp.load_project_file(project_path)
+    assert raw["gui"] == sp.GUI_PRODUCTION
+    assert raw["markers"] == [
+        {"bin": 100, "channel": 0},
+        {"bin": 200, "channel": 1},
+    ]
+
+    window._on_default()
+    qapp.processEvents()
+    assert window._markers == []
+    fake_client.commands.clear()
+    window._streaming = True
+    window.load_project(project_path)
+    qapp.processEvents()
+
+    assert window.collect_project_settings()["analyzer"] == {
+        "rate": 500000,
+        "fft_size": 2048,
+        "window": "flattop",
+        "avg": 8,
+        "fps": 10,
+    }
+    assert window.amp_combo.currentText() == "dBc"
+    assert window.log_check.isChecked() is True
+    assert window.legend_check.isChecked() is True
+    assert window.cursor_check.isChecked() is False
+    assert window.ch1_check.isChecked() is False
+    assert window.diff_check.isChecked() is True
+    assert window.phase_check.isChecked() is False
+    assert window.waterfall_combo.currentData() == 1
+    assert window.freq_start_spin.value() == pytest.approx(10.0)
+    assert window.freq_stop_spin.value() == pytest.approx(200.0)
+    assert window.trace_channel_combo.currentData() == 1
+    assert window.max_check.isChecked() is True
+    assert window.avg_check.isChecked() is True
+    assert window.avg_frames_spin.value() == 32
+    assert window.show_waterfall_check.isChecked() is False
+    assert window.controls_action.isChecked() is False
+    assert window.control_dock.isHidden() is True
+    assert window.ch1_display_btn.isChecked() is False
+    assert window.waterfall_view_btn.isChecked() is False
+    assert window.phase_view_btn.isChecked() is False
+    assert window.max_hold_btn.isChecked() is True
+    assert window._log_axis is True
+    assert window._amp_db == "dBc"
+    assert window.plot.getPlotItem().getAxis("bottom").logMode is True
+    assert window._markers == [
+        {"bin": 100, "channel": 0},
+        {"bin": 200, "channel": 1},
+    ]
+    assert window.marker_table.rowCount() == 2
+    assert window._trace_accumulators[0].frames == 0
+    assert np.all(window._waterfall == -120.0)
+    assert window._streaming is True
+    assert fake_client.config["rate"] == 500000
+    assert fake_client.config["fft_size"] == 2048
+    assert fake_client.config["window"] == "flattop"
+    assert fake_client.commands[:3] == ["STOP", "CONFIGURE", "START"]
+    assert "Project loaded" in window.status_label.text()
+
+
+def test_production_project_invalid_and_wrong_gui_errors_preserve_state(
+    window: SpectrumWindow, qapp, tmp_path, monkeypatch
+) -> None:
+    from stm32spectrum.gui import spectrum_window as sw
+
+    window.ingest_frame(make_frame())
+    window.add_marker_at_bin(205, 0)
+    window.ch1_check.setChecked(False)
+    window._streaming = True
+    before = window.collect_project_settings()
+
+    bad = tmp_path / "bad.spectrum-project.json"
+    bad.write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(
+        sw.QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(bad), "")
+    )
+    window._on_load_project()
+    assert "Project error" in window.status_label.text()
+    assert window.collect_project_settings() == before
+    assert window._markers == [{"bin": 205, "channel": 0}]
+    assert window._streaming is True
+
+    hf_path = tmp_path / "hf.spectrum-project.json"
+    hf_win = SpectrumHFWindow(client=FakeSpectrumClient())
+    try:
+        hf_win.save_project(hf_path)
+    finally:
+        hf_win.close()
+        qapp.processEvents()
+    monkeypatch.setattr(
+        sw.QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(hf_path), "")
+    )
+    window._on_load_project()
+    assert "Project error" in window.status_label.text()
+    assert window.collect_project_settings() == before
+    assert window._streaming is True
+
+
+def test_production_reference_save_load_toggle_scaling_and_errors(
+    window: SpectrumWindow, qapp, tmp_path, monkeypatch
+) -> None:
+    from stm32spectrum.gui import spectrum_window as sw
+
+    assert window.ref_check.isEnabled() is False
+    with pytest.raises(RuntimeError, match="no spectrum frame"):
+        window.save_reference_capture(tmp_path / "none.spectrum-ref.json")
+    monkeypatch.setattr(
+        sw.QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(tmp_path / "none.spectrum-ref.json"), ""),
+    )
+    window._on_save_reference()
+    assert "Reference error" in window.status_label.text()
+    assert "no spectrum frame" in window.status_label.text()
+
+    window.ingest_frame(make_frame(ch0_peak_db=-6.0, ch1_peak_db=-12.0, phase_deg=90.0))
+    ref_path = tmp_path / "capture.spectrum-ref.json"
+    stored = window.save_reference_capture(ref_path)
+    assert ref_path.exists()
+    assert stored.source_gui == sp.GUI_PRODUCTION
+    assert stored.mag_ch1 is not None
+    assert stored.phase_centideg is not None
+
+    window.ingest_frame(make_frame(frame_seq=2, ch0_peak_db=-20.0, ch1_peak_db=-30.0))
+    window.load_reference_capture(ref_path)
+    qapp.processEvents()
+    assert window.ref_check.isEnabled() is True
+    assert window.ref_check.isChecked() is True
+    assert window._reference is not None
+    assert window.ref_curve0.isVisible() is True
+    assert window.ref_curve1.isVisible() is True
+    x0, y0 = window.ref_curve0.getData()
+    _x1, y1 = window.ref_curve1.getData()
+    assert len(x0) == 2049
+    assert float(y0[205]) == pytest.approx(-6.0, abs=0.02)
+    assert float(y1[205]) == pytest.approx(-12.0, abs=0.02)
+    assert "Loaded reference" in window.status_label.text()
+    assert "100000 Hz" in window.status_label.text()
+    assert "FFT 4096" in window.status_label.text()
+
+    window.ref_check.setChecked(False)
+    qapp.processEvents()
+    assert window.ref_curve0.isVisible() is False
+    assert window.ref_curve1.isVisible() is False
+    window.ref_check.setChecked(True)
+    qapp.processEvents()
+    assert window.ref_curve0.isVisible() is True
+
+    window.amp_combo.setCurrentText("dBc")
+    qapp.processEvents()
+    _x, y0 = window.ref_curve0.getData()
+    assert float(np.max(y0)) == pytest.approx(0.0, abs=0.02)
+    window.log_check.setChecked(True)
+    qapp.processEvents()
+    x_log, y_log = window.ref_curve0.getData()
+    assert len(x_log) == 2048
+    assert len(y_log) == 2048
+    window.log_check.setChecked(False)
+    window.amp_combo.setCurrentText("dBFS")
+    qapp.processEvents()
+
+    # A different-rate/FFT reference renders using its own bin spacing.
+    other_path = tmp_path / "other.spectrum-ref.json"
+    other_capture = sp.reference_from_frame(
+        make_frame(rate=200000, fft_size=1024), source_gui=sp.GUI_PRODUCTION
+    )
+    sp.save_reference_file(other_path, other_capture)
+    previous_ref = window._reference
+    window.load_reference_capture(other_path)
+    qapp.processEvents()
+    x, y = window.ref_curve0.getData()
+    assert len(x) == 513
+    assert x[1] - x[0] == pytest.approx(200000 / 1024)
+    assert float(y[102]) == pytest.approx(-6.0, abs=0.02)
+    assert "200000 Hz" in window.status_label.text()
+    assert "FFT 1024" in window.status_label.text()
+
+    # Malformed/wrong-GUI reference keeps the existing reference and stream.
+    bad_ref = tmp_path / "bad.spectrum-ref.json"
+    bad_ref.write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(
+        sw.QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(bad_ref), "")
+    )
+    window._streaming = True
+    current_ref = window._reference
+    window._on_load_reference()
+    assert "Reference error" in window.status_label.text()
+    assert window._reference is current_ref
+    assert window._streaming is True
+
+    hf_ref = tmp_path / "hf.spectrum-ref.json"
+    hf_capture = sp.reference_from_frame(
+        make_frame(), source_gui=sp.GUI_HF
+    )
+    sp.save_reference_file(hf_ref, hf_capture)
+    with pytest.raises(sp.SpectrumFileError, match="expected"):
+        window.load_reference_capture(hf_ref)
+    assert window._reference is current_ref
+    assert previous_ref is not None
+
+    window.clear_reference()
+    qapp.processEvents()
+    assert window._reference is None
+    assert window.ref_check.isChecked() is False
+    assert window.ref_check.isEnabled() is False
+    assert window.ref_curve0.isVisible() is False
+    assert "Reference cleared" in window.status_label.text()
+
+
+def test_hf_project_round_trip_board_apply_and_errors(
+    qapp, fake_client: FakeSpectrumClient, tmp_path, monkeypatch
+) -> None:
+    from stm32spectrum.gui import spectrum_window as sw
+
+    win = SpectrumHFWindow(client=fake_client)
+    try:
+        win.profile_combo.setCurrentIndex(3)
+        win._select_combo_data(win.fft_combo, 2048)
+        win._select_combo_data(win.window_combo, "flattop")
+        win._select_combo_data(win.res_combo, 10)
+        win.avg_spin.setValue(8)
+        win.fps_spin.setValue(10)
+        win.amp_combo.setCurrentText("dBFS")
+        win.log_check.setChecked(False)
+        win.legend_check.setChecked(True)
+        win.cursor_check.setChecked(False)
+        win.ch0_check.setChecked(False)
+        win.freq_start_spin.setValue(100.0)
+        win.freq_stop_spin.setValue(3000.0)
+        win.max_check.setChecked(True)
+        win.min_check.setChecked(True)
+        win.avg_check.setChecked(True)
+        win.avg_frames_spin.setValue(32)
+        win.marker_click_check.setChecked(True)
+        win.show_waterfall_check.setChecked(False)
+        win.controls_action.setChecked(False)
+        win.ingest_frame(make_frame(rate=7200000, fft_size=2048))
+        win.add_marker_at_bin(205, 0)
+        qapp.processEvents()
+
+        path = tmp_path / "hf.spectrum-project.json"
+        win.save_project(path)
+        raw = sp.load_project_file(path)
+        assert raw["gui"] == sp.GUI_HF
+        assert raw["analyzer"]["profile"] == "exp72"
+        assert raw["analyzer"]["res"] == 10
+        assert raw["markers"] == [{"bin": 205, "channel": 0}]
+
+        win._on_default()
+        qapp.processEvents()
+        assert win._markers == []
+        fake_client.commands.clear()
+        win._streaming = True
+        win.load_project(path)
+        qapp.processEvents()
+
+        assert win.current_profile()["id"] == "exp72"
+        assert win.res_combo.currentData() == 10
+        assert win.fft_combo.currentData() == 2048
+        assert win.window_combo.currentData() == "flattop"
+        assert win.avg_spin.value() == 8
+        assert win.fps_spin.value() == 10
+        assert win.legend_check.isChecked() is True
+        assert win.cursor_check.isChecked() is False
+        assert win.ch0_check.isChecked() is False
+        assert win.freq_start_spin.value() == pytest.approx(100.0)
+        assert win.freq_stop_spin.value() == pytest.approx(3000.0)
+        assert win.freq_stop_spin.maximum() == pytest.approx(3600.0)
+        assert win.max_check.isChecked() is True
+        assert win.min_check.isChecked() is True
+        assert win.avg_check.isChecked() is True
+        assert win.avg_frames_spin.value() == 32
+        assert win.show_waterfall_check.isChecked() is False
+        assert win.control_dock.isHidden() is True
+        assert win.ch0_display_btn.isChecked() is False
+        assert win.waterfall_view_btn.isChecked() is False
+        assert win.max_hold_btn.isChecked() is True
+        assert win._markers == [{"bin": 205, "channel": 0}]
+        assert win.marker_table.rowCount() == 1
+        assert win._trace_accumulators[0].frames == 0
+        assert win._streaming is True
+        commands = fake_client.commands
+        assert commands[0] == "STOP"
+        expected = [
+            "ADCMODE triple_interl",
+            "CLOCK 144",
+            "RES 10",
+            "FORMAT SPECTRUM",
+            "RATE 7200000",
+            "FFT 2048",
+            "WINDOW flattop",
+            "AVG 8",
+            "FPS 10",
+        ]
+        assert commands[1:10] == expected
+        assert commands[-1] == "START"
+        assert "Project loaded" in win.status_label.text()
+
+        # Wrong GUI and malformed project files leave HF state untouched.
+        prod_path = tmp_path / "prod.spectrum-project.json"
+        prod_win = SpectrumWindow(client=FakeSpectrumClient())
+        try:
+            prod_win.save_project(prod_path)
+        finally:
+            prod_win.close()
+            qapp.processEvents()
+        before = win.collect_project_settings()
+        bad_path = tmp_path / "bad.spectrum-project.json"
+        bad_path.write_text("{bad", encoding="utf-8")
+        monkeypatch.setattr(
+            sw.QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(bad_path), "")
+        )
+        win._on_load_project()
+        assert "Project error" in win.status_label.text()
+        assert win.collect_project_settings() == before
+        assert win._streaming is True
+        monkeypatch.setattr(
+            sw.QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(prod_path), "")
+        )
+        win._on_load_project()
+        assert "Project error" in win.status_label.text()
+        assert win.collect_project_settings() == before
+        assert win._streaming is True
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_hf_reference_round_trip_ch0_live_and_errors(
+    qapp, fake_client: FakeSpectrumClient, tmp_path, monkeypatch
+) -> None:
+    from stm32spectrum.gui import spectrum_window as sw
+
+    win = SpectrumHFWindow(client=fake_client)
+    try:
+        assert win.ref_check.isEnabled() is False
+        with pytest.raises(RuntimeError, match="no spectrum frame"):
+            win.save_reference_capture(tmp_path / "none.spectrum-ref.json")
+
+        win.ingest_frame(
+            make_frame(rate=5400000, fft_size=1024, ch0_peak_db=-6.0, phase_deg=30.0)
+        )
+        ref_path = tmp_path / "hf.spectrum-ref.json"
+        stored = win.save_reference_capture(ref_path)
+        assert stored.source_gui == sp.GUI_HF
+        assert stored.mag_ch1 is None
+        assert stored.fft_size == 1024
+
+        win.ingest_frame(make_frame(frame_seq=2, rate=5400000, fft_size=1024, ch0_peak_db=-25.0))
+        win.load_reference_capture(ref_path)
+        qapp.processEvents()
+        assert win.ref_check.isEnabled() is True
+        assert win.ref_check.isChecked() is True
+        assert win.ref_curve0.isVisible() is True
+        assert not hasattr(win, "ref_curve1")
+        x, y = win.ref_curve0.getData()
+        assert len(x) == 513
+        assert float(y[102]) == pytest.approx(-6.0, abs=0.02)
+        assert "5400000 Hz" in win.status_label.text()
+
+        # CH0 live toggle is independent from the reference overlay.
+        win.ch0_check.setChecked(False)
+        qapp.processEvents()
+        assert win.curve0.isVisible() is False
+        assert win.ref_curve0.isVisible() is True
+        win.ref_check.setChecked(False)
+        qapp.processEvents()
+        assert win.ref_curve0.isVisible() is False
+        win.ref_check.setChecked(True)
+        qapp.processEvents()
+
+        # Production capture and malformed reference cannot replace state.
+        current_ref = win._reference
+        prod_ref = tmp_path / "prod.spectrum-ref.json"
+        sp.save_reference_file(
+            prod_ref,
+            sp.reference_from_frame(make_frame(), source_gui=sp.GUI_PRODUCTION),
+        )
+        with pytest.raises(sp.SpectrumFileError, match="expected"):
+            win.load_reference_capture(prod_ref)
+        assert win._reference is current_ref
+        bad_ref = tmp_path / "bad.spectrum-ref.json"
+        bad_ref.write_text("{broken", encoding="utf-8")
+        monkeypatch.setattr(
+            sw.QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(bad_ref), "")
+        )
+        win._streaming = True
+        win._on_load_reference()
+        assert "Reference error" in win.status_label.text()
+        assert win._reference is current_ref
+        assert win._streaming is True
+        win.clear_reference()
+        assert win._reference is None
+        assert win.ref_check.isEnabled() is False
+        assert win.ref_curve0.isVisible() is False
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_channel_rename_and_ref_markers_production(
+    window: SpectrumWindow, qapp, tmp_path
+) -> None:
+    window.ingest_frame(make_frame(ch0_peak_db=-6.0, ch1_peak_db=-12.0))
+    window.add_marker_at_bin(205, 0)
+    window._update_cursor(205 * 100000 / 4096)
+    qapp.processEvents()
+
+    window.set_channel_names(
+        {
+            "ch0": "DUT",
+            "ch1": "Monitor",
+            "ref0": "Golden CH0",
+            "ref1": "Golden CH1",
+        }
+    )
+    qapp.processEvents()
+    assert window.ch0_check.text() == "DUT (A0)"
+    assert window.ch1_check.text() == "Monitor (A1)"
+    assert window.peak_label.text().startswith("Peak  DUT:")
+    assert "Monitor:" in window.peak_label.text()
+    assert "DUT -6.00 dBFS" in window.cursor_label.text()
+    assert window.marker_table.item(0, 1).text() == "DUT"
+    assert "M1 DUT" in window._marker_graphics[0][1].toPlainText()
+    assert window.marker_channel_combo.itemText(
+        window.marker_channel_combo.findData("ref0")
+    ) == "Golden CH0"
+    assert window.legend_item.getLabel(window.curve0).text == "DUT"
+    assert "Channel names updated" in window.status_label.text()
+
+    # References must be loaded before adding reference markers.
+    window.marker_channel_combo.setCurrentIndex(
+        window.marker_channel_combo.findData("ref0")
+    )
+    assert window.add_marker_at_bin(205, "ref0") is None
+    assert "No reference capture loaded" in window.status_label.text()
+
+    ref_path = tmp_path / "golden.spectrum-ref.json"
+    window.save_reference_capture(ref_path)
+    # Live frame is lower than the captured reference by 14 dB.
+    window.ingest_frame(make_frame(frame_seq=2, ch0_peak_db=-20.0, ch1_peak_db=-25.0))
+    window.load_reference_capture(ref_path)
+    window._clear_markers()
+    window.marker_channel_combo.setCurrentIndex(
+        window.marker_channel_combo.findData("ch0")
+    )
+    window.add_marker_at_bin(205, 0)
+    window.marker_channel_combo.setCurrentIndex(
+        window.marker_channel_combo.findData("ref0")
+    )
+    window._add_peak_marker()
+    qapp.processEvents()
+    assert len(window._markers) == 2
+    assert window._markers[1] == {"bin": 205, "channel": "ref0"}
+    assert window.marker_table.item(0, 1).text() == "DUT"
+    assert window.marker_table.item(1, 1).text() == "Golden CH0"
+    assert window.marker_table.item(1, 2).text() == "5.005 kHz"
+    assert window.marker_table.item(1, 4).text() == "0.0 Hz"
+    assert window.marker_table.item(1, 5).text() == "+14.00"
+    assert "Golden CH0" in window.status_label.text()
+
+    # Reference marker uses the reference capture's own bin spacing.
+    other = tmp_path / "other-ref.spectrum-ref.json"
+    sp.save_reference_file(
+        other,
+        sp.reference_from_frame(
+            make_frame(rate=200000, fft_size=1024), source_gui=sp.GUI_PRODUCTION
+        ),
+    )
+    window.load_reference_capture(other)
+    window._clear_markers()
+    window.marker_channel_combo.setCurrentIndex(
+        window.marker_channel_combo.findData("ref0")
+    )
+    assert window.add_marker_at_freq(102 * 200000 / 1024, "ref0") == 1
+    qapp.processEvents()
+    assert window._markers == [{"bin": 102, "channel": "ref0"}]
+    assert window.marker_table.item(0, 2).text() == "19.922 kHz"
+
+    # Renamed channels and marker selection survive project save/load.
+    window.marker_channel_combo.setCurrentIndex(
+        window.marker_channel_combo.findData("ref1")
+    )
+    project_path = tmp_path / "named.spectrum-project.json"
+    window.save_project(project_path)
+    window.set_channel_names(
+        {"ch0": "CH0", "ch1": "CH1", "ref0": "Ref CH0", "ref1": "Ref CH1"}
+    )
+    window.marker_channel_combo.setCurrentIndex(
+        window.marker_channel_combo.findData("ch0")
+    )
+    window.load_project(project_path)
+    qapp.processEvents()
+    assert window._channel_names == {
+        "ch0": "DUT",
+        "ch1": "Monitor",
+        "ref0": "Golden CH0",
+        "ref1": "Golden CH1",
+    }
+    assert window.ch0_check.text() == "DUT (A0)"
+    assert window.marker_channel_combo.currentData() == "ref1"
+    assert window.marker_table.item(0, 1).text() == "Golden CH0"
+
+
+def test_channel_rename_and_ref_markers_hf(
+    qapp, fake_client: FakeSpectrumClient, tmp_path
+) -> None:
+    win = SpectrumHFWindow(client=fake_client)
+    try:
+        win.ingest_frame(make_frame(rate=5400000, fft_size=1024, ch0_peak_db=-6.0))
+        ref_path = tmp_path / "hf-ref.spectrum-ref.json"
+        win.save_reference_capture(ref_path)
+        win.ingest_frame(
+            make_frame(frame_seq=2, rate=5400000, fft_size=1024, ch0_peak_db=-20.0)
+        )
+        win.load_reference_capture(ref_path)
+        win.set_channel_names({"ch0": "Live", "ref0": "Saved"})
+        qapp.processEvents()
+        assert win.ch0_check.text() == "Live live"
+        assert win.peak_label.text().startswith("Peak Live:")
+        assert win.marker_channel_combo.itemText(
+            win.marker_channel_combo.findData("ref0")
+        ) == "Saved"
+        assert [win.marker_channel_combo.itemData(i) for i in range(
+            win.marker_channel_combo.count()
+        )] == ["ch0", "ref0"]
+        assert win.legend_item.getLabel(win.curve0).text == "Live"
+        assert win.legend_item.getLabel(win.ref_curve0).text == "Saved"
+
+        win.marker_channel_combo.setCurrentIndex(
+            win.marker_channel_combo.findData("ch0")
+        )
+        win.add_marker_at_bin(102, 0)
+        win.marker_channel_combo.setCurrentIndex(
+            win.marker_channel_combo.findData("ref0")
+        )
+        win._add_peak_marker()
+        qapp.processEvents()
+        assert len(win._markers) == 2
+        assert win._markers[1] == {"bin": 102, "channel": "ref0"}
+        assert win.marker_table.item(0, 1).text() == "Live"
+        assert win.marker_table.item(1, 1).text() == "Saved"
+        assert win.marker_table.item(1, 4).text() == "0.0 Hz"
+        assert win.marker_table.item(1, 5).text() == "+14.00"
+
+        path = tmp_path / "hf-named.spectrum-project.json"
+        win.save_project(path)
+        win.set_channel_names({"ch0": "CH0", "ref0": "Ref CH0"})
+        win.marker_channel_combo.setCurrentIndex(0)
+        win.load_project(path)
+        qapp.processEvents()
+        assert win._channel_names == {"ch0": "Live", "ref0": "Saved"}
+        assert win.ch0_check.text() == "Live live"
+        assert win.marker_channel_combo.currentData() == "ref0"
+        assert win.marker_table.item(1, 1).text() == "Saved"
+    finally:
+        win.close()
+        qapp.processEvents()

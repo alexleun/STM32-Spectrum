@@ -6,4 +6,4 @@ optional Qt front end in ``stm32spectrum.gui`` with the PySide6 spectrum desktop
 GUI. Importing the core never requires Qt.
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

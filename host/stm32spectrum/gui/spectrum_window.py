@@ -3,20 +3,33 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from collections import deque
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QKeySequence,
+    QLinearGradient,
+    QPainter,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -36,6 +49,8 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from .. import spectrum_project as project_io
+from .. import spectrum_waterfall as waterfall_io
 from ..protocol import SPECTRUM_FFT_SIZES, SPECTRUM_RATES
 from ..spectrum_client import SpectrumClient, SpectrumFrame
 from ..spectrum_math import peak_thd
@@ -59,6 +74,8 @@ PHASE_COLOR = "#b197fc"
 MAX_COLOR = "#ff6b6b"
 MIN_COLOR = "#4dabf7"
 AVG_COLOR = "#ffd43b"
+REF_CH0_COLOR = "#80deea"
+REF_CH1_COLOR = "#ffcc80"
 MARKER_COLORS = (
     "#ffd43b", "#ff6b6b", "#69db7c", "#b197fc",
     "#4fc3f7", "#ffa94d", "#f783ac", "#63e6be",
@@ -82,6 +99,98 @@ SPANS = (
 PHASE_FLOOR_DB = -100.0
 
 
+class WaterfallTimeAxis(pg.AxisItem):
+    """Y axis for waterfall elapsed-time values with optional clock timestamps."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.latest_ts = 0.0
+        self.use_timestamps = True
+
+    def set_reference(self, latest_ts: float, use_timestamps: bool) -> None:
+        self.latest_ts = float(latest_ts)
+        self.use_timestamps = bool(use_timestamps)
+        self.picture = None
+        self.update()
+
+    def tickStrings(self, values, scale, spacing):  # noqa: N802
+        if self.use_timestamps and self.latest_ts > 0.0:
+            fmt = "%H:%M:%S" if abs(spacing) < 60.0 else "%H:%M"
+            result = []
+            for value in values:
+                try:
+                    result.append(
+                        time.strftime(fmt, time.localtime(self.latest_ts + value))
+                    )
+                except (ValueError, OverflowError, OSError):
+                    result.append("")
+            return result
+        if abs(spacing) < 1.0 and spacing != 0:
+            return [f"{value:.2f}" for value in values]
+        return [f"{value:.0f}" for value in values]
+
+
+class WaterfallColorLegend(QWidget):
+    """Compact vertical dBFS colour scale legend for the waterfall."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._colormap_name = waterfall_io.DEFAULT_COLORMAP
+        self._colors = waterfall_io.colormap_colors(self._colormap_name)
+        self.setFixedWidth(80)
+        self.setMinimumHeight(100)
+        self.setToolTip("Waterfall colour scale (dBFS)")
+
+    @property
+    def colormap_name(self) -> str:
+        return self._colormap_name
+
+    def colormap_colors(self) -> list[tuple[int, int, int]]:
+        return list(self._colors)
+
+    def set_colormap(self, name: str) -> None:
+        if name == self._colormap_name:
+            return
+        self._colormap_name = name
+        self._colors = waterfall_io.colormap_colors(name)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        width = self.width()
+        height = self.height()
+        top = 12.0
+        bottom = max(top + 2.0, height - 8.0)
+        left = 8.0
+        bar_w = 16.0
+        bar_h = bottom - top
+        gradient = QLinearGradient(left, top, left, bottom)
+        for index in (255, 192, 128, 64, 0):
+            gradient.setColorAt(index / 255.0, QColor(*self._colors[index]))
+        painter.fillRect(QRectF(left, top, bar_w, bar_h), gradient)
+        painter.setPen(QColor(PLOT_FG))
+        font = painter.font()
+        font.setPointSize(8)
+        painter.setFont(font)
+        for db in (0, -20, -40, -60, -80, -100, -120):
+            fraction = (0.0 - db) / 120.0
+            y = top + fraction * bar_h
+            painter.drawText(
+                QRectF(left + bar_w + 4.0, y - 8.0, width - left - bar_w - 4.0, 16.0),
+                int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                f"{db}",
+            )
+        painter.drawText(
+            QRectF(left, 0.0, width - left, top),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            "dBFS",
+        )
+        painter.setPen(QColor(PLOT_GRID))
+        painter.drawRect(QRectF(left, top, bar_w, bar_h))
+        painter.end()
+
+
 def format_frequency_hz(freq_hz: float, *, signed: bool = False) -> str:
     """Format a frequency with an automatic Hz / kHz / MHz unit."""
     magnitude = abs(float(freq_hz))
@@ -97,6 +206,22 @@ def format_frequency_hz(freq_hz: float, *, signed: bool = False) -> str:
 
 
 class SpectrumWindow(QMainWindow):
+    PROJECT_GUI = project_io.GUI_PRODUCTION
+    PROJECT_FILE_FILTER = "Spectrum project (*.spectrum-project.json);;JSON files (*.json)"
+    REFERENCE_FILE_FILTER = "Reference capture (*.spectrum-ref.json);;JSON files (*.json)"
+    DEFAULT_CHANNEL_NAMES = project_io.PRODUCTION_CHANNEL_NAMES
+    MARKER_CHANNEL_KEYS = ("ch0", "ch1", "ref0", "ref1")
+    WATERFALL_CHANNELS = 2
+    WATERFALL_FILE_FILTER = (
+        "Waterfall log (*.spectrum-waterfall.json.gz);;Gzip files (*.gz);;All files (*)"
+    )
+    CHANNEL_NAME_FIELDS = (
+        ("ch0", "CH0 channel name"),
+        ("ch1", "CH1 channel name"),
+        ("ref0", "Reference CH0 name"),
+        ("ref1", "Reference CH1 name"),
+    )
+
     def __init__(
         self,
         *,
@@ -120,8 +245,16 @@ class SpectrumWindow(QMainWindow):
         self._lock = threading.Lock()
         self._pending: deque[SpectrumFrame] = deque(maxlen=8)
         self._last_frame: SpectrumFrame | None = None
-        self._history_rows = 80
-        self._waterfall = np.full((self._history_rows, 2049), -120.0, dtype=np.float32)
+        self._waterfall_history = waterfall_io.WaterfallHistory(
+            channels=self.WATERFALL_CHANNELS,
+            bins=2049,
+            history_seconds=waterfall_io.DEFAULT_HISTORY_SECONDS,
+            max_rows=waterfall_io.DEFAULT_MAX_ROWS,
+        )
+        self._waterfall_sample_rate_hz: int | None = None
+        self._waterfall_fft_size: int | None = None
+        self._waterfall_colormap_name = waterfall_io.DEFAULT_COLORMAP
+        self._waterfall = np.empty((0, 2049), dtype=np.float32)
         self._waterfall_channel = 0
         self._log_axis = False
         self._amp_db = "dBFS"
@@ -136,6 +269,9 @@ class SpectrumWindow(QMainWindow):
         self._marker_readings: list[MarkerReading] = []
         self._selected_marker_index: int | None = None
         self._cursor_freq_hz: float | None = None
+        self._reference: project_io.ReferenceCapture | None = None
+        self._status_override_until = 0.0
+        self._channel_names = dict(self.DEFAULT_CHANNEL_NAMES)
 
         self._build_ui()
         self.client.subscribe(self._on_frame_thread)
@@ -194,6 +330,11 @@ class SpectrumWindow(QMainWindow):
         self.ch1_check.setChecked(True)
         self.ch0_check.toggled.connect(self._update_curves)
         self.ch1_check.toggled.connect(self._update_curves)
+        self.ref_check = QCheckBox("Reference")
+        self.ref_check.setChecked(False)
+        self.ref_check.setEnabled(False)
+        self.ref_check.setToolTip("Show the loaded reference capture overlay")
+        self.ref_check.toggled.connect(self._update_reference_curves)
         self.amp_combo = QComboBox()
         self.amp_combo.addItems(["dBFS", "dBc"])
         self.amp_combo.currentTextChanged.connect(self._on_amp_mode)
@@ -263,9 +404,15 @@ class SpectrumWindow(QMainWindow):
 
         self.peak_marker_btn = QPushButton("Peak marker")
         self.peak_marker_btn.setToolTip(
-            "Add next-highest peak marker on selected trace (M1 highest, M2 second-highest, ...)"
+            "Add next-highest peak marker on the selected marker channel (M1 highest, M2 second-highest, ...)"
         )
         self.peak_marker_btn.clicked.connect(self._add_peak_marker)
+        self.marker_channel_combo = QComboBox()
+        for key in self.MARKER_CHANNEL_KEYS:
+            self.marker_channel_combo.addItem(self._channel_names.get(key, key), key)
+        self.marker_channel_combo.setToolTip(
+            "Channel used for Peak marker and click-to-add markers"
+        )
         self.marker_click_check = QCheckBox("Click to add marker")
         self.marker_click_check.setChecked(False)
         self.clear_markers_btn = QPushButton("Clear markers")
@@ -319,6 +466,7 @@ class SpectrumWindow(QMainWindow):
         display_grid = QGridLayout(display_group)
         display_grid.addWidget(self.ch0_check, 0, 0)
         display_grid.addWidget(self.ch1_check, 0, 1)
+        display_grid.addWidget(self.ref_check, 0, 2, 1, 2)
         display_grid.addWidget(QLabel("Scale"), 1, 0)
         display_grid.addWidget(self.amp_combo, 1, 1)
         display_grid.addWidget(self.log_check, 1, 2, 1, 2)
@@ -334,6 +482,7 @@ class SpectrumWindow(QMainWindow):
         display_grid.addWidget(self.freq_stop_spin, 4, 3)
         display_grid.addWidget(self.full_span_btn, 5, 0, 1, 4)
         dock_layout.addWidget(display_group)
+        dock_layout.addWidget(self._build_waterfall_settings_group())
 
         traces_group = QGroupBox("Traces")
         traces_grid = QGridLayout(traces_group)
@@ -349,10 +498,12 @@ class SpectrumWindow(QMainWindow):
 
         markers_group = QGroupBox("Markers")
         markers_grid = QGridLayout(markers_group)
-        markers_grid.addWidget(self.peak_marker_btn, 0, 0)
-        markers_grid.addWidget(self.marker_click_check, 0, 1)
-        markers_grid.addWidget(self.delete_marker_btn, 1, 0)
-        markers_grid.addWidget(self.clear_markers_btn, 1, 1)
+        markers_grid.addWidget(QLabel("Marker channel"), 0, 0)
+        markers_grid.addWidget(self.marker_channel_combo, 0, 1)
+        markers_grid.addWidget(self.peak_marker_btn, 1, 0)
+        markers_grid.addWidget(self.marker_click_check, 1, 1)
+        markers_grid.addWidget(self.delete_marker_btn, 2, 0)
+        markers_grid.addWidget(self.clear_markers_btn, 2, 1)
         dock_layout.addWidget(markers_group)
 
         views_group = QGroupBox("Views")
@@ -393,6 +544,18 @@ class SpectrumWindow(QMainWindow):
         )
         self.diff_curve.setVisible(False)
         self.ratio_curve.setVisible(False)
+        self.ref_curve0 = self.plot.plot(
+            [], [],
+            pen=pg.mkPen(REF_CH0_COLOR, width=1, style=Qt.DashLine),
+            name="Ref CH0",
+        )
+        self.ref_curve1 = self.plot.plot(
+            [], [],
+            pen=pg.mkPen(REF_CH1_COLOR, width=1, style=Qt.DashLine),
+            name="Ref CH1",
+        )
+        self.ref_curve0.setVisible(False)
+        self.ref_curve1.setVisible(False)
         self.max_curve = self.plot.plot(
             [], [], pen=pg.mkPen(MAX_COLOR, width=1), name="Max hold"
         )
@@ -426,14 +589,8 @@ class SpectrumWindow(QMainWindow):
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         splitter.addWidget(self.plot)
 
-        self.waterfall_plot = pg.PlotWidget(title="Waterfall (Frequency X / History Y)")
-        self.waterfall_plot.setBackground(PLOT_BG)
-        self.waterfall_plot.setLabel("left", "History", units="s")
-        self.waterfall_plot.setLabel("bottom", "Frequency", units="Hz")
-        self.waterfall_img = pg.ImageItem(axisOrder="row-major")
-        self.waterfall_plot.addItem(self.waterfall_img)
-        self.waterfall_plot.setYRange(-self._history_rows / 15.0, 0.0, padding=0)
-        splitter.addWidget(self.waterfall_plot)
+        self.waterfall_panel = self._create_waterfall_view()
+        splitter.addWidget(self.waterfall_panel)
 
         self.phase_plot = pg.PlotWidget(title="Phase CH1-CH0")
         self.phase_plot.setBackground(PLOT_BG)
@@ -484,10 +641,443 @@ class SpectrumWindow(QMainWindow):
         self._on_view_toggled()
         self._apply_frequency_range()
 
+    def _make_toolbar_toggle(
+        self, text: str, checkbox: QCheckBox, tooltip: str = ""
+    ) -> QPushButton:
+        button = QPushButton(text)
+        button.setCheckable(True)
+        button.setChecked(checkbox.isChecked())
+        button.setEnabled(checkbox.isEnabled())
+        button.setToolTip(tooltip or checkbox.toolTip())
+        button.toggled.connect(checkbox.setChecked)
+        checkbox.toggled.connect(button.setChecked)
+        return button
+
+    def _sync_toolbar_buttons(self) -> None:
+        for button_name, checkbox_name in (
+            ("ch0_display_btn", "ch0_check"),
+            ("ch1_display_btn", "ch1_check"),
+            ("ref_display_btn", "ref_check"),
+            ("spectrum_view_btn", "show_spectrum_check"),
+            ("waterfall_view_btn", "show_waterfall_check"),
+            ("markers_view_btn", "show_markers_check"),
+            ("phase_view_btn", "phase_check"),
+            ("max_hold_btn", "max_check"),
+            ("min_hold_btn", "min_check"),
+        ):
+            button = getattr(self, button_name, None)
+            checkbox = getattr(self, checkbox_name, None)
+            if button is None or checkbox is None:
+                continue
+            button.blockSignals(True)
+            button.setChecked(checkbox.isChecked())
+            button.setEnabled(checkbox.isEnabled())
+            button.blockSignals(False)
+
+    def _add_quick_toolbar_buttons(self) -> None:
+        self.toolbar.addSeparator()
+        self.peak_marker_toolbar_btn = QPushButton("Peak marker")
+        self.peak_marker_toolbar_btn.setToolTip(
+            "Add next-highest peak marker on the selected marker channel"
+        )
+        self.peak_marker_toolbar_btn.clicked.connect(self._add_peak_marker)
+        self.toolbar.addWidget(self.peak_marker_toolbar_btn)
+
+        self.toolbar.addSeparator()
+        self.ch0_display_btn = self._make_toolbar_toggle(
+            self._channel_names["ch0"], self.ch0_check, "Enable/disable CH0 display"
+        )
+        self.ch1_display_btn = self._make_toolbar_toggle(
+            self._channel_names["ch1"], self.ch1_check, "Enable/disable CH1 display"
+        )
+        self.ref_display_btn = self._make_toolbar_toggle(
+            self._channel_names["ref0"],
+            self.ref_check,
+            "Enable/disable reference display",
+        )
+        self.toolbar.addWidget(self.ch0_display_btn)
+        self.toolbar.addWidget(self.ch1_display_btn)
+        self.toolbar.addWidget(self.ref_display_btn)
+
+        self.toolbar.addSeparator()
+        self.spectrum_view_btn = self._make_toolbar_toggle(
+            "Spectrum", self.show_spectrum_check, "Enable/disable Spectrum view"
+        )
+        self.waterfall_view_btn = self._make_toolbar_toggle(
+            "Waterfall", self.show_waterfall_check, "Enable/disable Waterfall view"
+        )
+        self.markers_view_btn = self._make_toolbar_toggle(
+            "Markers", self.show_markers_check, "Enable/disable Marker table view"
+        )
+        self.phase_view_btn = self._make_toolbar_toggle(
+            "Phase", self.phase_check, "Enable/disable Phase view"
+        )
+        self.toolbar.addWidget(self.spectrum_view_btn)
+        self.toolbar.addWidget(self.waterfall_view_btn)
+        self.toolbar.addWidget(self.markers_view_btn)
+        self.toolbar.addWidget(self.phase_view_btn)
+
+        self.toolbar.addSeparator()
+        self.max_hold_btn = self._make_toolbar_toggle(
+            "Max hold", self.max_check, "Enable/disable Max hold trace"
+        )
+        self.min_hold_btn = self._make_toolbar_toggle(
+            "Min hold", self.min_check, "Enable/disable Min hold trace"
+        )
+        self.toolbar.addWidget(self.max_hold_btn)
+        self.toolbar.addWidget(self.min_hold_btn)
+        self._sync_toolbar_buttons()
+
+    # -- waterfall history, colours and persistence -----------------------
+
+    def _build_waterfall_settings_group(self) -> QGroupBox:
+        group = QGroupBox("Waterfall")
+        grid = QGridLayout(group)
+        self.waterfall_history_spin = QSpinBox()
+        self.waterfall_history_spin.setRange(
+            int(waterfall_io.MIN_HISTORY_SECONDS),
+            int(waterfall_io.MAX_HISTORY_SECONDS),
+        )
+        self.waterfall_history_spin.setValue(
+            int(round(self._waterfall_history.history_seconds))
+        )
+        self.waterfall_history_spin.setSuffix(" s")
+        self.waterfall_history_spin.setToolTip(
+            "Waterfall history duration; long durations automatically decimate rows to keep updates bounded"
+        )
+        self.waterfall_history_spin.valueChanged.connect(
+            self._on_waterfall_history_changed
+        )
+        self.waterfall_timestamp_check = QCheckBox("Timestamps")
+        self.waterfall_timestamp_check.setChecked(True)
+        self.waterfall_timestamp_check.setToolTip(
+            "Show wall-clock timestamps on the waterfall history axis"
+        )
+        self.waterfall_timestamp_check.toggled.connect(
+            self._on_waterfall_timestamp_toggled
+        )
+        self.waterfall_legend_check = QCheckBox("Color legend")
+        self.waterfall_legend_check.setChecked(True)
+        self.waterfall_legend_check.setToolTip(
+            "Show the waterfall colour scale legend"
+        )
+        self.waterfall_legend_check.toggled.connect(
+            self._on_waterfall_legend_toggled
+        )
+        self.waterfall_colormap_combo = QComboBox()
+        for name in waterfall_io.COLORMAP_NAMES:
+            label = "Grayscale" if name == "grayscale" else name.title()
+            self.waterfall_colormap_combo.addItem(label, name)
+        self.waterfall_colormap_combo.setToolTip(
+            "Waterfall palette: colour maps or Grayscale"
+        )
+        self.waterfall_colormap_combo.setCurrentIndex(
+            max(0, self.waterfall_colormap_combo.findData(self._waterfall_colormap_name))
+        )
+        self.waterfall_colormap_combo.currentIndexChanged.connect(
+            self._on_waterfall_colormap_changed
+        )
+        self.waterfall_save_btn = QPushButton("Save...")
+        self.waterfall_save_btn.clicked.connect(lambda: self._on_save_waterfall())
+        self.waterfall_load_btn = QPushButton("Load...")
+        self.waterfall_load_btn.clicked.connect(lambda: self._on_load_waterfall())
+        self.waterfall_clear_btn = QPushButton("Clear")
+        self.waterfall_clear_btn.clicked.connect(lambda: self._on_clear_waterfall())
+
+        grid.addWidget(QLabel("History"), 0, 0)
+        grid.addWidget(self.waterfall_history_spin, 0, 1)
+        grid.addWidget(self.waterfall_timestamp_check, 0, 2)
+        grid.addWidget(QLabel("Colors"), 1, 0)
+        grid.addWidget(self.waterfall_colormap_combo, 1, 1, 1, 2)
+        grid.addWidget(self.waterfall_legend_check, 2, 0, 1, 3)
+        grid.addWidget(self.waterfall_save_btn, 3, 0)
+        grid.addWidget(self.waterfall_load_btn, 3, 1)
+        grid.addWidget(self.waterfall_clear_btn, 3, 2)
+        return group
+
+    def _create_waterfall_view(self) -> QWidget:
+        self.waterfall_time_axis = WaterfallTimeAxis(orientation="left")
+        self.waterfall_time_axis.set_reference(time.time(), True)
+        self.waterfall_plot = pg.PlotWidget(
+            title="Waterfall (Frequency X / History Y)",
+            axisItems={"left": self.waterfall_time_axis},
+        )
+        self.waterfall_plot.setBackground(PLOT_BG)
+        self.waterfall_plot.setLabel("left", "History", units="s")
+        self.waterfall_plot.setLabel("bottom", "Frequency", units="Hz")
+        self.waterfall_img = pg.ImageItem(axisOrder="row-major")
+        self._waterfall_colors = waterfall_io.colormap_colors(
+            self._waterfall_colormap_name
+        )
+        self.waterfall_img.setLookupTable(
+            np.asarray(self._waterfall_colors, dtype=np.uint8)
+        )
+        self.waterfall_plot.addItem(self.waterfall_img)
+        self.waterfall_plot.setYRange(
+            -self._waterfall_history.history_seconds, 0.0, padding=0
+        )
+        self.waterfall_legend = WaterfallColorLegend()
+        self.waterfall_legend.set_colormap(self._waterfall_colormap_name)
+        panel = QWidget()
+        layout = QHBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        layout.addWidget(self.waterfall_plot, 1)
+        layout.addWidget(self.waterfall_legend)
+        return panel
+
+    def _effective_waterfall_channel(self) -> int:
+        return 0 if self.WATERFALL_CHANNELS == 1 else int(self._waterfall_channel)
+
+    def _render_waterfall(self) -> None:
+        channel = self._effective_waterfall_channel()
+        rows = self._waterfall_history.rows_for_channel(channel)
+        bins = self._waterfall_history.bins
+        if rows:
+            display = np.empty((len(rows), bins), dtype=np.float32)
+            for index, row in enumerate(rows):
+                display[index] = (
+                    np.frombuffer(row, dtype=np.uint16).astype(np.float32) / 256.0
+                    - 120.0
+                )
+        else:
+            display = np.empty((0, bins), dtype=np.float32)
+        self._waterfall = display
+        if display.size:
+            self.waterfall_img.setImage(
+                display, autoLevels=False, levels=(-120.0, 0.0)
+            )
+        else:
+            try:
+                self.waterfall_img.clear()
+            except Exception:
+                self.waterfall_img.setImage(
+                    np.zeros((1, bins), dtype=np.float32),
+                    autoLevels=False,
+                    levels=(-120.0, 0.0),
+                )
+        history_seconds = float(self._waterfall_history.history_seconds)
+        if self._waterfall_sample_rate_hz:
+            max_freq = float(self._waterfall_sample_rate_hz) / 2.0
+        else:
+            max_freq = float(self._nyquist_khz()) * 1000.0
+        self.waterfall_img.setRect(QRectF(0.0, -history_seconds, max_freq, history_seconds))
+        self.waterfall_plot.setYRange(-history_seconds, 0.0, padding=0)
+        fmin, fmax = self._frequency_range_hz()
+        self.waterfall_plot.setXRange(fmin, fmax, padding=0)
+        latest = self._waterfall_history.latest_timestamp or time.time()
+        use_timestamps = self.waterfall_timestamp_check.isChecked()
+        self.waterfall_time_axis.set_reference(latest, use_timestamps)
+        if use_timestamps:
+            self.waterfall_plot.setLabel("left", "History", units="")
+        else:
+            self.waterfall_plot.setLabel("left", "History", units="s")
+        self.waterfall_legend.set_colormap(self._waterfall_colormap_name)
+        self.waterfall_legend.setVisible(
+            self.show_waterfall_check.isChecked()
+            and self.waterfall_legend_check.isChecked()
+        )
+
+    def _set_waterfall_colormap(self, name: str) -> None:
+        colors = waterfall_io.colormap_colors(name)
+        self._waterfall_colormap_name = name
+        self._waterfall_colors = colors
+        if hasattr(self, "waterfall_img"):
+            self.waterfall_img.setLookupTable(np.asarray(colors, dtype=np.uint8))
+        if hasattr(self, "waterfall_legend"):
+            self.waterfall_legend.set_colormap(name)
+
+    def _on_waterfall_history_changed(self, value: int) -> None:
+        self._waterfall_history.set_history_seconds(float(value))
+        self._render_waterfall()
+
+    def _on_waterfall_timestamp_toggled(self, _checked: bool) -> None:
+        self._render_waterfall()
+
+    def _on_waterfall_colormap_changed(self, *_args) -> None:
+        name = self.waterfall_colormap_combo.currentData() or waterfall_io.DEFAULT_COLORMAP
+        self._set_waterfall_colormap(str(name))
+        if hasattr(self, "waterfall_legend"):
+            self.waterfall_legend.update()
+
+    def _on_waterfall_legend_toggled(self, _checked: bool) -> None:
+        self._render_waterfall()
+
+    def _collect_waterfall_settings(self) -> dict:
+        return {
+            "history_seconds": float(self.waterfall_history_spin.value()),
+            "timestamps": self.waterfall_timestamp_check.isChecked(),
+            "colormap": str(
+                self.waterfall_colormap_combo.currentData()
+                or waterfall_io.DEFAULT_COLORMAP
+            ),
+            "color_legend": self.waterfall_legend_check.isChecked(),
+        }
+
+    def _apply_waterfall_settings(self, settings: dict) -> None:
+        widgets = [
+            self.waterfall_history_spin,
+            self.waterfall_timestamp_check,
+            self.waterfall_colormap_combo,
+            self.waterfall_legend_check,
+        ]
+        blocked = [(widget, widget.blockSignals(True)) for widget in widgets]
+        try:
+            self.waterfall_history_spin.setValue(
+                max(
+                    int(waterfall_io.MIN_HISTORY_SECONDS),
+                    min(
+                        int(waterfall_io.MAX_HISTORY_SECONDS),
+                        int(round(float(settings["history_seconds"]))),
+                    ),
+                )
+            )
+            self.waterfall_timestamp_check.setChecked(
+                bool(settings["timestamps"])
+            )
+            self.waterfall_colormap_combo.setCurrentIndex(
+                max(
+                    0,
+                    self.waterfall_colormap_combo.findData(settings["colormap"]),
+                )
+            )
+            self.waterfall_legend_check.setChecked(bool(settings["color_legend"]))
+        finally:
+            for widget, previous in blocked:
+                widget.blockSignals(previous)
+        self._waterfall_history.set_history_seconds(
+            float(settings["history_seconds"])
+        )
+        self._set_waterfall_colormap(str(settings["colormap"]))
+        self._render_waterfall()
+
+    def build_waterfall_capture(self) -> waterfall_io.WaterfallCapture:
+        if self._waterfall_history.count == 0:
+            raise RuntimeError("no waterfall data to save")
+        rate = self._waterfall_sample_rate_hz
+        if rate is None:
+            if hasattr(self, "rate_combo"):
+                rate = int(self.rate_combo.currentData() or 0)
+            elif hasattr(self, "current_profile"):
+                rate = int(self.current_profile()["rate"])
+        fft_size = self._waterfall_fft_size
+        if fft_size is None:
+            if hasattr(self, "fft_combo"):
+                fft_size = int(self.fft_combo.currentData() or 0)
+            else:
+                fft_size = (self._waterfall_history.bins - 1) * 2
+        if not rate or not fft_size:
+            raise RuntimeError("no waterfall metadata to save")
+        return waterfall_io.make_waterfall_capture(
+            self._waterfall_history,
+            source_gui=self.PROJECT_GUI,
+            sample_rate_hz=int(rate),
+            fft_size=int(fft_size),
+            app_version=__version__,
+        )
+
+    def save_waterfall_capture(self, path: str | Path) -> waterfall_io.WaterfallCapture:
+        capture = self.build_waterfall_capture()
+        return waterfall_io.save_waterfall_file(path, capture)
+
+    def load_waterfall_capture(self, path: str | Path) -> waterfall_io.WaterfallCapture:
+        capture = waterfall_io.load_waterfall_file(
+            path, expected_source_gui=self.PROJECT_GUI
+        )
+        self._waterfall_history = capture.history
+        self._waterfall_sample_rate_hz = int(capture.sample_rate_hz)
+        self._waterfall_fft_size = int(capture.fft_size)
+        self.waterfall_history_spin.blockSignals(True)
+        self.waterfall_history_spin.setValue(
+            max(
+                int(waterfall_io.MIN_HISTORY_SECONDS),
+                min(
+                    int(waterfall_io.MAX_HISTORY_SECONDS),
+                    int(round(capture.history.history_seconds)),
+                ),
+            )
+        )
+        self.waterfall_history_spin.blockSignals(False)
+        self._render_waterfall()
+        self._set_status_message(
+            f"Loaded waterfall: {capture.label} ({capture.history.count} rows, "
+            f"{capture.history.history_seconds:.0f} s, {capture.sample_rate_hz} Hz, "
+            f"FFT {capture.fft_size})"
+        )
+        return capture
+
+    def clear_waterfall(self) -> None:
+        self._waterfall_history.clear()
+        self._waterfall_sample_rate_hz = None
+        self._waterfall_fft_size = None
+        self._render_waterfall()
+        self._set_status_message("Waterfall cleared")
+
+    def _on_save_waterfall(self) -> None:
+        default_name = (
+            "spectrum.spectrum-waterfall.json.gz"
+            if self.PROJECT_GUI == project_io.GUI_PRODUCTION
+            else "hf.spectrum-waterfall.json.gz"
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save waterfall", default_name, self.WATERFALL_FILE_FILTER
+        )
+        if not path:
+            return
+        try:
+            self.save_waterfall_capture(path)
+            self._set_status_message(f"Saved waterfall: {path}")
+        except Exception as exc:
+            self._set_status_message(f"Waterfall error: {exc}")
+
+    def _on_load_waterfall(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load waterfall", "", self.WATERFALL_FILE_FILTER
+        )
+        if not path:
+            return
+        try:
+            self.load_waterfall_capture(path)
+        except Exception as exc:
+            self._set_status_message(f"Waterfall error: {exc}")
+
+    def _on_clear_waterfall(self) -> None:
+        self.clear_waterfall()
+
+    def _add_project_file_actions(self, file_menu) -> None:
+        self.save_project_action = QAction("Save &Project...", self)
+        self.save_project_action.triggered.connect(lambda: self._on_save_project())
+        file_menu.addAction(self.save_project_action)
+        self.load_project_action = QAction("Load Pro&ject...", self)
+        self.load_project_action.triggered.connect(lambda: self._on_load_project())
+        file_menu.addAction(self.load_project_action)
+        file_menu.addSeparator()
+        self.save_reference_action = QAction("Save R&eference Capture...", self)
+        self.save_reference_action.triggered.connect(lambda: self._on_save_reference())
+        file_menu.addAction(self.save_reference_action)
+        self.load_reference_action = QAction("Load Re&ference Capture...", self)
+        self.load_reference_action.triggered.connect(lambda: self._on_load_reference())
+        file_menu.addAction(self.load_reference_action)
+        self.clear_reference_action = QAction("&Clear Reference", self)
+        self.clear_reference_action.triggered.connect(lambda: self._on_clear_reference())
+        file_menu.addAction(self.clear_reference_action)
+        file_menu.addSeparator()
+        self.save_waterfall_action = QAction("Save &Waterfall...", self)
+        self.save_waterfall_action.triggered.connect(lambda: self._on_save_waterfall())
+        file_menu.addAction(self.save_waterfall_action)
+        self.load_waterfall_action = QAction("Load Waterfall...", self)
+        self.load_waterfall_action.triggered.connect(lambda: self._on_load_waterfall())
+        file_menu.addAction(self.load_waterfall_action)
+        self.clear_waterfall_action = QAction("Clear Waterfall", self)
+        self.clear_waterfall_action.triggered.connect(lambda: self._on_clear_waterfall())
+        file_menu.addAction(self.clear_waterfall_action)
+        file_menu.addSeparator()
+
     def _build_menus(self) -> None:
         menu_bar = self.menuBar()
 
         file_menu = menu_bar.addMenu("&File")
+        self._add_project_file_actions(file_menu)
         self.export_action = QAction("&Export CSV...", self)
         self.export_action.triggered.connect(lambda: self._on_export_csv())
         file_menu.addAction(self.export_action)
@@ -506,6 +1096,9 @@ class SpectrumWindow(QMainWindow):
         self.controls_action.toggled.connect(self.control_dock.setVisible)
         self.control_dock.visibilityChanged.connect(self.controls_action.setChecked)
         setup_menu.addAction(self.controls_action)
+        self.rename_channels_action = QAction("Rename Channels...", self)
+        self.rename_channels_action.triggered.connect(lambda: self._on_rename_channels())
+        setup_menu.addAction(self.rename_channels_action)
         setup_menu.addSeparator()
         self.default_action = QAction("Default Settings", self)
         self.default_action.triggered.connect(lambda: self._on_default())
@@ -552,6 +1145,7 @@ class SpectrumWindow(QMainWindow):
         self.toolbar.addSeparator()
         self.toolbar.addWidget(self.default_btn)
         self.toolbar.addWidget(self.auto_btn)
+        self._add_quick_toolbar_buttons()
 
     # -- analyzer controls -------------------------------------------------
 
@@ -581,6 +1175,510 @@ class SpectrumWindow(QMainWindow):
             )
         except Exception as exc:
             self.status_label.setText(f"Config error: {exc}")
+
+    def _board_connected(self) -> bool:
+        return bool(self._streaming or getattr(self.client, "device", None) is not None)
+
+    # -- channel names and marker-channel helpers -------------------------
+
+    def _marker_channel_key(self, channel) -> str:
+        if channel in (0, "ch0"):
+            return "ch0"
+        if channel in (1, "ch1"):
+            return "ch1"
+        if channel == "ref0":
+            return "ref0"
+        if channel == "ref1":
+            return "ref1"
+        return str(channel)
+
+    def _stored_marker_channel(self, key: str):
+        if key == "ch0":
+            return 0
+        if key == "ch1":
+            return 1
+        return key
+
+    def _marker_channel_name(self, channel) -> str:
+        key = self._marker_channel_key(channel)
+        return self._channel_names.get(key, key)
+
+    def _selected_marker_channel(self) -> str:
+        if hasattr(self, "marker_channel_combo"):
+            data = self.marker_channel_combo.currentData()
+            if data in self.MARKER_CHANNEL_KEYS:
+                return str(data)
+        return "ch0"
+
+    def _marker_source(self, channel, frame: SpectrumFrame | None = None):
+        key = self._marker_channel_key(channel)
+        if key in ("ch0", "ch1"):
+            if frame is None:
+                return None
+            mags = frame.mag_ch0 if key == "ch0" else frame.mag_ch1
+            return mags, frame.sample_rate_hz, frame.fft_size, frame.bins
+        if key in ("ref0", "ref1"):
+            capture = self._reference
+            if capture is None:
+                return None
+            mags = capture.mag_ch0 if key == "ref0" else capture.mag_ch1
+            if mags is None:
+                return None
+            return mags, capture.sample_rate_hz, capture.fft_size, len(mags)
+        return None
+
+    def _no_marker_source_message(self, key: str) -> str:
+        if key in ("ref0", "ref1"):
+            return "No reference capture loaded for marker"
+        return "No spectrum frame for marker"
+
+    def _set_legend_name(self, curve, name: str) -> None:
+        if curve is None or not hasattr(self, "legend_item"):
+            return
+        try:
+            label = self.legend_item.getLabel(curve)
+            if label is not None:
+                label.setText(name)
+                self.legend_item.updateSize()
+        except Exception:
+            pass
+
+    def _channel_name_fields(self) -> tuple[tuple[str, str], ...]:
+        return self.CHANNEL_NAME_FIELDS
+
+    def _refresh_channel_display(self) -> None:
+        names = self._channel_names
+        self.ch0_check.setText(f"{names['ch0']} (A0)")
+        self.ch1_check.setText(f"{names['ch1']} (A1)")
+        if hasattr(self, "ch0_display_btn"):
+            self.ch0_display_btn.setText(names["ch0"])
+            self.ch1_display_btn.setText(names["ch1"])
+            self.ref_display_btn.setText(names["ref0"])
+        for key in self.MARKER_CHANNEL_KEYS:
+            index = self.marker_channel_combo.findData(key)
+            if index >= 0:
+                self.marker_channel_combo.setItemText(index, names.get(key, key))
+        self._set_legend_name(self.curve0, names["ch0"])
+        self._set_legend_name(self.curve1, names["ch1"])
+        self._set_legend_name(self.ref_curve0, names["ref0"])
+        self._set_legend_name(self.ref_curve1, names["ref1"])
+        self._sync_toolbar_buttons()
+        if self._last_frame is not None:
+            self._update_peak(self._last_frame)
+        if self._cursor_freq_hz is not None:
+            self._update_cursor(self._cursor_freq_hz)
+        self._update_markers(self._last_frame)
+
+    def set_channel_names(self, names: dict) -> None:
+        updated = dict(self._channel_names)
+        for key, _label in self._channel_name_fields():
+            if key not in names:
+                continue
+            if not isinstance(names[key], str):
+                raise ValueError(f"channel name for {key} must be a string")
+            text = names[key].strip()
+            if not text:
+                raise ValueError(f"channel name for {key} must not be empty")
+            updated[key] = text
+        self._channel_names = updated
+        self._refresh_channel_display()
+        self._set_status_message("Channel names updated")
+
+    def _on_rename_channels(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Channel Names")
+        form = QFormLayout(dialog)
+        edits: dict[str, QLineEdit] = {}
+        for key, label in self._channel_name_fields():
+            edit = QLineEdit(self._channel_names.get(key, key))
+            edit.setMaxLength(32)
+            form.addRow(label, edit)
+            edits[key] = edit
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            self.set_channel_names({key: edit.text() for key, edit in edits.items()})
+        except Exception as exc:
+            self._set_status_message(f"Channel name error: {exc}")
+
+    # -- project settings and reference capture ---------------------------
+
+    def collect_project_settings(self) -> dict:
+        return {
+            "connection": {
+                "board": self.board_edit.text().strip() or self.client.board,
+            },
+            "channel_names": dict(self._channel_names),
+            "waterfall": self._collect_waterfall_settings(),
+            "analyzer": {
+                "rate": int(self.rate_combo.currentData()),
+                "fft_size": int(self.fft_combo.currentData()),
+                "window": str(self.window_combo.currentData()),
+                "avg": int(self.avg_spin.value()),
+                "fps": int(self.fps_spin.value()),
+            },
+            "display": {
+                "amp_scale": self.amp_combo.currentText(),
+                "log_frequency": self.log_check.isChecked(),
+                "legend": self.legend_check.isChecked(),
+                "cursor": self.cursor_check.isChecked(),
+                "ch0_visible": self.ch0_check.isChecked(),
+                "ch1_visible": self.ch1_check.isChecked(),
+                "diff": self.diff_check.isChecked(),
+                "ratio": self.ratio_check.isChecked(),
+                "phase": self.phase_check.isChecked(),
+                "waterfall_channel": (
+                    "CH1" if int(self.waterfall_combo.currentData() or 0) == 1 else "CH0"
+                ),
+                "freq_start_khz": float(self.freq_start_spin.value()),
+                "freq_stop_khz": float(self.freq_stop_spin.value()),
+            },
+            "traces": {
+                "channel": (
+                    "CH1" if int(self.trace_channel_combo.currentData() or 0) == 1 else "CH0"
+                ),
+                "max_enabled": self.max_check.isChecked(),
+                "min_enabled": self.min_check.isChecked(),
+                "avg_enabled": self.avg_check.isChecked(),
+                "avg_frames": int(self.avg_frames_spin.value()),
+            },
+            "markers": [
+                {"bin": int(marker["bin"]), "channel": marker["channel"]}
+                for marker in self._markers
+            ],
+            "views": {
+                "spectrum": self.show_spectrum_check.isChecked(),
+                "waterfall": self.show_waterfall_check.isChecked(),
+                "marker_table": self.show_markers_check.isChecked(),
+                "marker_click_add": self.marker_click_check.isChecked(),
+                "controls_visible": self.controls_action.isChecked(),
+                "marker_channel": self._selected_marker_channel(),
+            },
+        }
+
+    def build_project_data(self) -> dict:
+        return project_io.make_project(
+            self.PROJECT_GUI,
+            self.collect_project_settings(),
+            app_version=__version__,
+        )
+
+    def save_project(self, path: str | Path) -> dict:
+        return project_io.save_project_file(path, self.build_project_data())
+
+    def _set_status_message(self, text: str, *, duration_s: float = 3.0) -> None:
+        self.status_label.setText(text)
+        self._status_override_until = time.monotonic() + duration_s
+
+    def load_project(self, path: str | Path) -> dict:
+        data = project_io.load_project_file(path, expected_gui=self.PROJECT_GUI)
+        message = self.apply_project_settings(data)
+        self._set_status_message(message or "Project loaded")
+        return data
+
+    def _restore_markers(self, markers: list[dict]) -> None:
+        for line, label in self._marker_graphics:
+            self.plot.removeItem(line)
+            self.plot.removeItem(label)
+        self._marker_graphics.clear()
+        self._markers = [
+            {"bin": int(marker["bin"]), "channel": marker["channel"]}
+            for marker in markers[: project_io.MAX_MARKERS]
+        ]
+        self._selected_marker_index = None
+        self.marker_table.blockSignals(True)
+        self.marker_table.clearSelection()
+        self.marker_table.setRowCount(0)
+        self.marker_table.blockSignals(False)
+        if hasattr(self, "delete_marker_btn"):
+            self.delete_marker_btn.setEnabled(False)
+        self._update_markers(self._last_frame)
+
+    def _apply_project_to_board(self, analyzer: dict, board: str) -> str | None:
+        if not self._board_connected():
+            return None
+        if str(getattr(self.client, "board", "")) != board:
+            return f"Project loaded; board is {board} (use Connect/Start to switch)"
+        was_streaming = self._streaming
+        try:
+            if was_streaming:
+                self.client.stop()
+                self._streaming = False
+            self.client.configure(**analyzer)
+            if was_streaming:
+                self.client.start()
+                self._streaming = True
+            return None
+        except Exception as exc:
+            if was_streaming:
+                try:
+                    self.client.start()
+                    self._streaming = True
+                except Exception:
+                    self._streaming = False
+            return f"Project loaded; config error: {exc}"
+
+    def apply_project_settings(self, data: dict) -> str:
+        normalized = project_io.validate_project(data, expected_gui=self.PROJECT_GUI)
+        connection = normalized["connection"]
+        analyzer = normalized["analyzer"]
+        display = normalized["display"]
+        traces = normalized["traces"]
+        views = normalized["views"]
+        widgets = [
+            self.board_edit,
+            self.rate_combo,
+            self.fft_combo,
+            self.window_combo,
+            self.avg_spin,
+            self.fps_spin,
+            self.amp_combo,
+            self.log_check,
+            self.legend_check,
+            self.cursor_check,
+            self.ch0_check,
+            self.ch1_check,
+            self.diff_check,
+            self.ratio_check,
+            self.phase_check,
+            self.waterfall_combo,
+            self.freq_start_spin,
+            self.freq_stop_spin,
+            self.trace_channel_combo,
+            self.max_check,
+            self.min_check,
+            self.avg_check,
+            self.avg_frames_spin,
+            self.marker_channel_combo,
+            self.marker_click_check,
+            self.show_spectrum_check,
+            self.show_waterfall_check,
+            self.show_markers_check,
+            self.controls_action,
+        ]
+        blocked = [(widget, widget.blockSignals(True)) for widget in widgets]
+        try:
+            self.board_edit.setText(connection["board"])
+            self._select_combo_data(self.rate_combo, analyzer["rate"])
+            self._select_combo_data(self.fft_combo, analyzer["fft_size"])
+            self._select_combo_data(self.window_combo, analyzer["window"])
+            self.avg_spin.setValue(analyzer["avg"])
+            self.fps_spin.setValue(analyzer["fps"])
+            self.amp_combo.setCurrentText(display["amp_scale"])
+            self.log_check.setChecked(display["log_frequency"])
+            self.legend_check.setChecked(display["legend"])
+            self.cursor_check.setChecked(display["cursor"])
+            self.ch0_check.setChecked(display["ch0_visible"])
+            self.ch1_check.setChecked(display["ch1_visible"])
+            self.diff_check.setChecked(display["diff"])
+            self.ratio_check.setChecked(display["ratio"])
+            self.phase_check.setChecked(display["phase"])
+            self.waterfall_combo.setCurrentIndex(
+                max(0, self.waterfall_combo.findData(1 if display["waterfall_channel"] == "CH1" else 0))
+            )
+            self._sync_frequency_spin_limits()
+            self.freq_start_spin.setValue(display["freq_start_khz"])
+            self.freq_stop_spin.setValue(display["freq_stop_khz"])
+            self.trace_channel_combo.setCurrentIndex(
+                max(0, self.trace_channel_combo.findData(1 if traces["channel"] == "CH1" else 0))
+            )
+            self.max_check.setChecked(traces["max_enabled"])
+            self.min_check.setChecked(traces["min_enabled"])
+            self.avg_check.setChecked(traces["avg_enabled"])
+            self.avg_frames_spin.setValue(traces["avg_frames"])
+            self.marker_channel_combo.setCurrentIndex(
+                max(0, self.marker_channel_combo.findData(views["marker_channel"]))
+            )
+            self.marker_click_check.setChecked(views["marker_click_add"])
+            self.show_spectrum_check.setChecked(views["spectrum"])
+            self.show_waterfall_check.setChecked(views["waterfall"])
+            self.show_markers_check.setChecked(views["marker_table"])
+            self.controls_action.setChecked(views["controls_visible"])
+        finally:
+            for widget, previous in blocked:
+                widget.blockSignals(previous)
+
+        self._channel_names = dict(normalized["channel_names"])
+        self._amp_db = display["amp_scale"]
+        self.plot.setLabel(
+            "left", "Magnitude", units="dBc" if self._amp_db == "dBc" else "dBFS"
+        )
+        self._log_axis = display["log_frequency"]
+        self.plot.getPlotItem().setLogMode(x=self._log_axis, y=False)
+        self.phase_plot.getPlotItem().setLogMode(x=self._log_axis, y=False)
+        self._waterfall_channel = (
+            1 if display["waterfall_channel"] == "CH1" else 0
+        )
+        self._trace_channel = 1 if traces["channel"] == "CH1" else 0
+        for accumulator in self._trace_accumulators:
+            accumulator.set_avg_frames(traces["avg_frames"])
+            accumulator.reset()
+        self._waterfall_history.clear()
+        self._waterfall_sample_rate_hz = None
+        self._waterfall_fft_size = None
+        self._cursor_freq_hz = None
+        self.cursor_vline.setVisible(False)
+        self.cursor_hline.setVisible(False)
+        self.cursor_label.setText("Cursor: --")
+        self.legend_item.setVisible(display["legend"])
+        self.control_dock.setVisible(views["controls_visible"])
+        self._apply_waterfall_settings(normalized["waterfall"])
+        self._restore_markers(normalized["markers"])
+        self._on_view_toggled()
+        self._apply_frequency_range()
+        self._update_curves()
+        self._refresh_channel_display()
+        self._update_reference_curves()
+        board_message = self._apply_project_to_board(analyzer, connection["board"])
+        return board_message or "Project loaded"
+
+    def _on_save_project(self) -> None:
+        default_name = (
+            "spectrum.spectrum-project.json"
+            if self.PROJECT_GUI == project_io.GUI_PRODUCTION
+            else "hf.spectrum-project.json"
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save project", default_name, self.PROJECT_FILE_FILTER
+        )
+        if not path:
+            return
+        try:
+            self.save_project(path)
+            self._set_status_message(f"Saved project: {path}")
+        except Exception as exc:
+            self._set_status_message(f"Project error: {exc}")
+
+    def _on_load_project(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load project", "", self.PROJECT_FILE_FILTER
+        )
+        if not path:
+            return
+        try:
+            self.load_project(path)
+        except Exception as exc:
+            self._set_status_message(f"Project error: {exc}")
+
+    def build_reference_capture(self) -> project_io.ReferenceCapture:
+        frame = self._last_frame
+        if frame is None:
+            raise RuntimeError("no spectrum frame to save")
+        return project_io.reference_from_frame(
+            frame,
+            source_gui=self.PROJECT_GUI,
+            app_version=__version__,
+        )
+
+    def save_reference_capture(self, path: str | Path) -> project_io.ReferenceCapture:
+        capture = self.build_reference_capture()
+        return project_io.save_reference_file(path, capture)
+
+    def load_reference_capture(self, path: str | Path) -> project_io.ReferenceCapture:
+        capture = project_io.load_reference_file(
+            path, expected_source_gui=self.PROJECT_GUI
+        )
+        self._reference = capture
+        self.ref_check.blockSignals(True)
+        self.ref_check.setEnabled(True)
+        self.ref_check.setChecked(True)
+        self.ref_check.blockSignals(False)
+        self._sync_toolbar_buttons()
+        self._update_reference_curves()
+        self._update_markers(self._last_frame)
+        self._set_status_message(
+            f"Loaded reference: {capture.label} ({capture.source_gui}, "
+            f"{capture.sample_rate_hz} Hz, FFT {capture.fft_size}, "
+            f"{capture.window}, avg {capture.avg})"
+        )
+        return capture
+
+    def clear_reference(self) -> None:
+        self._reference = None
+        if hasattr(self, "ref_check"):
+            self.ref_check.blockSignals(True)
+            self.ref_check.setChecked(False)
+            self.ref_check.setEnabled(False)
+            self.ref_check.blockSignals(False)
+        if hasattr(self, "marker_channel_combo"):
+            current = self.marker_channel_combo.currentData()
+            if current in ("ref0", "ref1"):
+                self.marker_channel_combo.blockSignals(True)
+                self.marker_channel_combo.setCurrentIndex(0)
+                self.marker_channel_combo.blockSignals(False)
+        self._sync_toolbar_buttons()
+        self._update_reference_curves()
+        self._update_markers(self._last_frame)
+        self._set_status_message("Reference cleared")
+
+    def _update_reference_curves(self, *_args) -> None:
+        capture = self._reference
+        visible = capture is not None and self.ref_check.isChecked()
+        for channel, curve in (
+            (0, getattr(self, "ref_curve0", None)),
+            (1, getattr(self, "ref_curve1", None)),
+        ):
+            if curve is None:
+                continue
+            if not visible:
+                curve.setData([], [])
+                curve.setVisible(False)
+                continue
+            assert capture is not None
+            mags = capture.mag_ch0 if channel == 0 else capture.mag_ch1
+            if mags is None:
+                curve.setData([], [])
+                curve.setVisible(False)
+                continue
+            x = np.arange(len(mags), dtype=np.float64) * (
+                float(capture.sample_rate_hz) / float(capture.fft_size)
+            )
+            y = np.asarray(mags, dtype=np.float32) / 256.0 - 120.0
+            if self._amp_db == "dBc":
+                peak = float(np.max(y[1:])) if len(y) > 1 else float(np.max(y))
+                y = y - peak
+            if self._log_axis and len(x) > 1:
+                x = x[1:]
+                y = y[1:]
+            curve.setData(x, y)
+            curve.setVisible(True)
+
+    def _on_save_reference(self) -> None:
+        default_name = (
+            "spectrum.spectrum-ref.json"
+            if self.PROJECT_GUI == project_io.GUI_PRODUCTION
+            else "hf.spectrum-ref.json"
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save reference capture", default_name, self.REFERENCE_FILE_FILTER
+        )
+        if not path:
+            return
+        try:
+            self.save_reference_capture(path)
+            self._set_status_message(f"Saved reference: {path}")
+        except Exception as exc:
+            self._set_status_message(f"Reference error: {exc}")
+
+    def _on_load_reference(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load reference capture", "", self.REFERENCE_FILE_FILTER
+        )
+        if not path:
+            return
+        try:
+            self.load_reference_capture(path)
+        except Exception as exc:
+            self._set_status_message(f"Reference error: {exc}")
+
+    def _on_clear_reference(self) -> None:
+        self.clear_reference()
 
     def connect_board(self) -> None:
         board = self.board_edit.text().strip() or self.client.board
@@ -672,6 +1770,7 @@ class SpectrumWindow(QMainWindow):
     def _update_curves(self, *_args) -> None:
         frame = self._last_frame
         if frame is None:
+            self._update_reference_curves()
             return
         x, y0, y1 = self._metrics(frame)
         self.curve0.setData(x, y0)
@@ -711,6 +1810,7 @@ class SpectrumWindow(QMainWindow):
         self._update_markers(frame)
         if self.cursor_check.isChecked() and self._cursor_freq_hz is not None:
             self._update_cursor(self._cursor_freq_hz)
+        self._update_reference_curves()
 
     def _update_trace_curves(self, x_math: np.ndarray) -> None:
         acc = self._trace_accumulators[self._trace_channel]
@@ -747,53 +1847,75 @@ class SpectrumWindow(QMainWindow):
     def _selected_trace_channel(self) -> int:
         return int(self.trace_channel_combo.currentData())
 
-    def add_marker_at_bin(self, bin_index: int, channel: int | None = None) -> int | None:
-        frame = self._last_frame
-        if frame is None:
+    def _add_marker_at_bin_for_key(
+        self, bin_index: int, channel_key: str
+    ) -> int | None:
+        source = self._marker_source(channel_key, self._last_frame)
+        if source is None:
+            if channel_key in ("ref0", "ref1"):
+                self._set_status_message(self._no_marker_source_message(channel_key))
             return None
         if len(self._markers) >= MAX_MARKERS:
             self.status_label.setText(f"Marker limit ({MAX_MARKERS})")
             return None
-        ch = self._selected_trace_channel() if channel is None else int(channel)
-        clamped = max(0, min(frame.bins - 1, int(bin_index)))
-        self._markers.append({"bin": clamped, "channel": ch})
-        self._update_markers(frame)
+        _mags, _rate, _fft, bins = source
+        clamped = max(0, min(bins - 1, int(bin_index)))
+        self._markers.append(
+            {
+                "bin": clamped,
+                "channel": self._stored_marker_channel(channel_key),
+            }
+        )
+        self._update_markers(self._last_frame)
         return len(self._markers)
 
-    def add_marker_at_freq(self, freq_hz: float, channel: int | None = None) -> int | None:
-        frame = self._last_frame
-        if frame is None:
+    def add_marker_at_bin(self, bin_index: int, channel=None) -> int | None:
+        if channel is None:
+            channel = self._selected_trace_channel()
+        return self._add_marker_at_bin_for_key(
+            bin_index, self._marker_channel_key(channel)
+        )
+
+    def add_marker_at_freq(self, freq_hz: float, channel=None) -> int | None:
+        if channel is None:
+            channel = self._selected_trace_channel()
+        key = self._marker_channel_key(channel)
+        source = self._marker_source(key, self._last_frame)
+        if source is None:
+            if key in ("ref0", "ref1"):
+                self._set_status_message(self._no_marker_source_message(key))
             return None
-        bin_index = int(round(freq_hz * frame.fft_size / max(frame.sample_rate_hz, 1)))
-        return self.add_marker_at_bin(bin_index, channel)
+        _mags, rate, fft_size, _bins = source
+        bin_index = int(round(freq_hz * fft_size / max(rate, 1)))
+        return self._add_marker_at_bin_for_key(bin_index, key)
 
     def _add_peak_marker(self) -> None:
-        frame = self._last_frame
-        if frame is None:
-            self.status_label.setText("No spectrum frame for marker")
+        ch_key = self._selected_marker_channel()
+        source = self._marker_source(ch_key, self._last_frame)
+        if source is None:
+            self._set_status_message(self._no_marker_source_message(ch_key))
             return
-        ch = self._selected_trace_channel()
-        mags = frame.mag_ch0 if ch == 0 else frame.mag_ch1
+        mags, rate, fft_size, bins = source
         existing = [
             int(marker["bin"])
             for marker in self._markers
-            if int(marker["channel"]) == ch
+            if self._marker_channel_key(marker["channel"]) == ch_key
         ]
         fmin_hz, fmax_hz = self._frequency_range_hz()
-        bin_hz = float(frame.sample_rate_hz) / float(frame.fft_size)
+        bin_hz = float(rate) / float(fft_size)
         start_bin = int(math.ceil(fmin_hz / bin_hz - 1e-9)) if bin_hz > 0 else 0
-        end_bin = int(math.floor(fmax_hz / bin_hz + 1e-9)) if bin_hz > 0 else frame.bins - 1
-        start_bin = max(0, min(frame.bins - 1, start_bin))
-        end_bin = max(start_bin, min(frame.bins - 1, end_bin))
+        end_bin = int(math.floor(fmax_hz / bin_hz + 1e-9)) if bin_hz > 0 else bins - 1
+        start_bin = max(0, min(bins - 1, start_bin))
+        end_bin = max(start_bin, min(bins - 1, end_bin))
         peak_bin = find_next_peak(
             mags, existing, start_bin=start_bin, end_bin=end_bin
         )
-        count = self.add_marker_at_bin(peak_bin, ch)
+        count = self._add_marker_at_bin_for_key(peak_bin, ch_key)
         if count is not None and self._marker_readings:
             reading = self._marker_readings[-1]
-            self.status_label.setText(
-                f"Marker M{count} CH{ch}: {format_frequency_hz(reading.freq_hz)}  "
-                f"{reading.dbfs:+.2f} dBFS"
+            self._set_status_message(
+                f"Marker M{count} {self._marker_channel_name(ch_key)}: "
+                f"{format_frequency_hz(reading.freq_hz)}  {reading.dbfs:+.2f} dBFS"
             )
 
     def _on_marker_selection_changed(self) -> None:
@@ -805,7 +1927,7 @@ class SpectrumWindow(QMainWindow):
         self._selected_marker_index = selected
         if hasattr(self, "delete_marker_btn"):
             self.delete_marker_btn.setEnabled(selected is not None)
-        if changed and self._last_frame is not None:
+        if changed:
             self._update_markers(self._last_frame)
 
     def _delete_selected_marker(self) -> None:
@@ -823,8 +1945,7 @@ class SpectrumWindow(QMainWindow):
         self.marker_table.blockSignals(True)
         self.marker_table.clearSelection()
         self.marker_table.blockSignals(False)
-        if self._last_frame is not None:
-            self._update_markers(self._last_frame)
+        self._update_markers(self._last_frame)
         self.status_label.setText(f"Deleted marker M{index + 1}")
 
     def _clear_markers(self) -> None:
@@ -844,19 +1965,24 @@ class SpectrumWindow(QMainWindow):
         self.status_label.setText("Markers cleared")
 
     def _marker_records(
-        self, frame: SpectrumFrame
-    ) -> list[tuple[int, int, MarkerReading]]:
-        records: list[tuple[int, int, MarkerReading]] = []
+        self, frame: SpectrumFrame | None
+    ) -> list[tuple[int, Any, MarkerReading]]:
+        records: list[tuple[int, Any, MarkerReading]] = []
         for marker in self._markers:
-            ch = int(marker["channel"])
-            mags = frame.mag_ch0 if ch == 0 else frame.mag_ch1
-            reading = marker_reading(
-                mags, frame.sample_rate_hz, frame.fft_size, int(marker["bin"])
-            )
-            records.append((int(marker["bin"]), ch, reading))
+            ch = marker["channel"]
+            bin_index = int(marker["bin"])
+            source = self._marker_source(ch, frame)
+            if source is None:
+                reading = MarkerReading(bin_index, 0.0, DB_FLOOR)
+            else:
+                mags, sample_rate, fft_size, _bins = source
+                reading = marker_reading(
+                    mags, sample_rate, fft_size, bin_index
+                )
+            records.append((bin_index, ch, reading))
         return records
 
-    def _update_markers(self, frame: SpectrumFrame) -> None:
+    def _update_markers(self, frame: SpectrumFrame | None) -> None:
         records = self._marker_records(frame)
         self._marker_readings = [reading for _bin, _ch, reading in records]
         if len(self._marker_graphics) != len(records):
@@ -886,8 +2012,10 @@ class SpectrumWindow(QMainWindow):
                 if idx > 0 and ref_reading is not None:
                     delta = marker_delta(ref_reading, reading)
                 color = MARKER_COLORS[idx % len(MARKER_COLORS)]
+                channel_name = self._marker_channel_name(ch)
                 label_text = (
-                    f"M{idx + 1} CH{ch} {format_frequency_hz(reading.freq_hz)} "
+                    f"M{idx + 1} {channel_name} "
+                    f"{format_frequency_hz(reading.freq_hz)} "
                     f"{reading.dbfs:+.2f}dB"
                 )
                 line, text_item = self._marker_graphics[idx]
@@ -930,7 +2058,7 @@ class SpectrumWindow(QMainWindow):
 
                 values = [
                     f"M{idx + 1}",
-                    f"CH{ch}",
+                    channel_name,
                     format_frequency_hz(reading.freq_hz),
                     f"{reading.dbfs:+.2f}",
                     "--" if delta is None else format_frequency_hz(delta.delta_freq_hz, signed=True),
@@ -958,7 +2086,11 @@ class SpectrumWindow(QMainWindow):
             self.delete_marker_btn.setEnabled(self._selected_marker_index is not None)
 
     def _on_mouse_clicked(self, event) -> None:
-        if not self.marker_click_check.isChecked() or self._last_frame is None:
+        if not self.marker_click_check.isChecked():
+            return
+        channel_key = self._selected_marker_channel()
+        if self._marker_source(channel_key, self._last_frame) is None:
+            self._set_status_message(self._no_marker_source_message(channel_key))
             return
         view = self.plot.getPlotItem().getViewBox()
         if not view.sceneBoundingRect().contains(event.scenePos()):
@@ -966,23 +2098,19 @@ class SpectrumWindow(QMainWindow):
         point = view.mapSceneToView(event.scenePos())
         freq = 10.0 ** point.x() if self._log_axis else point.x()
         if freq >= 0.0:
-            self.add_marker_at_freq(freq)
+            self.add_marker_at_freq(
+                freq, self._stored_marker_channel(channel_key)
+            )
 
     def _push_waterfall(self, frame: SpectrumFrame) -> None:
-        mags = frame.mag_ch0 if self._waterfall_channel == 0 else frame.mag_ch1
-        row = np.asarray(mags, dtype=np.float32) / 256.0 - 120.0
-        bins = min(len(row), self._waterfall.shape[1])
-        if bins < self._waterfall.shape[1]:
-            row = np.pad(row, (0, self._waterfall.shape[1] - bins), constant_values=-120.0)
-        self._waterfall = np.roll(self._waterfall, -1, axis=0)
-        self._waterfall[-1, :] = row
-        max_freq = float(frame.sample_rate_hz) / 2.0
-        self.waterfall_img.setImage(self._waterfall, autoLevels=False, levels=(-120.0, 0.0))
-        self.waterfall_img.setRect(
-            QRectF(0.0, -self._history_rows * 0.1, max_freq, self._history_rows * 0.1)
-        )
-        fmin, fmax = self._frequency_range_hz()
-        self.waterfall_plot.setXRange(fmin, fmax, padding=0)
+        timestamp = float(getattr(frame, "received_at", None) or time.time())
+        self._waterfall_sample_rate_hz = int(frame.sample_rate_hz)
+        self._waterfall_fft_size = int(frame.fft_size)
+        if self.WATERFALL_CHANNELS == 2:
+            self._waterfall_history.append(timestamp, frame.mag_ch0, frame.mag_ch1)
+        else:
+            self._waterfall_history.append(timestamp, frame.mag_ch0)
+        self._render_waterfall()
 
     def _update_peak(self, frame: SpectrumFrame) -> None:
         p0 = peak_thd(frame.mag_ch0, frame.sample_rate_hz, frame.fft_size)
@@ -991,10 +2119,10 @@ class SpectrumWindow(QMainWindow):
         if frame.phase_centideg is not None:
             phase_text = f"  phase {frame.phase_centideg[p0.peak_bin] / 100.0:+.2f}°"
         self.peak_label.setText(
-            f"Peak  CH0: {format_frequency_hz(p0.freq_hz)}  {p0.dbfs:+.2f} dBFS  "
-            f"THD {p0.thd_percent:.2f}%{phase_text}   |   "
-            f"CH1: {format_frequency_hz(p1.freq_hz)}  {p1.dbfs:+.2f} dBFS  "
-            f"THD {p1.thd_percent:.2f}%"
+            f"Peak  {self._channel_names['ch0']}: {format_frequency_hz(p0.freq_hz)}  "
+            f"{p0.dbfs:+.2f} dBFS  THD {p0.thd_percent:.2f}%{phase_text}   |   "
+            f"{self._channel_names['ch1']}: {format_frequency_hz(p1.freq_hz)}  "
+            f"{p1.dbfs:+.2f} dBFS  THD {p1.thd_percent:.2f}%"
         )
 
     def _on_mouse_moved(self, position) -> None:
@@ -1038,7 +2166,8 @@ class SpectrumWindow(QMainWindow):
                 phase_text = "  phase --"
         self.cursor_label.setText(
             f"Cursor: {format_frequency_hz(freq)}  "
-            f"CH0 {db0:+.2f} dBFS  CH1 {db1:+.2f} dBFS{phase_text}"
+            f"{self._channel_names['ch0']} {db0:+.2f} dBFS  "
+            f"{self._channel_names['ch1']} {db1:+.2f} dBFS{phase_text}"
         )
         if not self.cursor_check.isChecked():
             self.cursor_vline.setVisible(False)
@@ -1181,7 +2310,14 @@ class SpectrumWindow(QMainWindow):
 
     def _on_view_toggled(self, *_args) -> None:
         self.plot.setVisible(self.show_spectrum_check.isChecked())
-        self.waterfall_plot.setVisible(self.show_waterfall_check.isChecked())
+        show_waterfall = self.show_waterfall_check.isChecked()
+        self.waterfall_plot.setVisible(show_waterfall)
+        if hasattr(self, "waterfall_panel"):
+            self.waterfall_panel.setVisible(show_waterfall)
+        if hasattr(self, "waterfall_legend"):
+            self.waterfall_legend.setVisible(
+                show_waterfall and self.waterfall_legend_check.isChecked()
+            )
         self.marker_table.setVisible(self.show_markers_check.isChecked())
         for line, label in self._marker_graphics:
             line.setVisible(True)
@@ -1214,12 +2350,16 @@ class SpectrumWindow(QMainWindow):
         self.min_check.setChecked(False)
         self.avg_check.setChecked(False)
         self.avg_frames_spin.setValue(16)
+        self.marker_channel_combo.setCurrentIndex(0)
         self.marker_click_check.setChecked(False)
         self.show_spectrum_check.setChecked(True)
         self.show_waterfall_check.setChecked(True)
         self.show_markers_check.setChecked(True)
         self._clear_traces()
         self._clear_markers()
+        self._channel_names = dict(self.DEFAULT_CHANNEL_NAMES)
+        self._apply_waterfall_settings(dict(project_io.WATERFALL_DEFAULTS))
+        self._refresh_channel_display()
         self._cursor_freq_hz = None
         self.cursor_vline.setVisible(False)
         self.cursor_hline.setVisible(False)
@@ -1318,9 +2458,10 @@ class SpectrumWindow(QMainWindow):
 
     def _on_waterfall_channel(self, *_args) -> None:
         self._waterfall_channel = int(self.waterfall_combo.currentData())
+        self._render_waterfall()
 
     def _refresh_status(self) -> None:
-        if self._closed:
+        if self._closed or time.monotonic() < self._status_override_until:
             return
         try:
             stats = self.client.snapshot()

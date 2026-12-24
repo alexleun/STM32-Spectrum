@@ -30,6 +30,12 @@ stm32-spectrum spectrum --board 192.168.1.60 --data-port 5002
   - `rate --hz` — set sample rate while idle
   - `sig ...` — PA4 test generator
   - `config` — set format/rate/FFT/window/averaging/fps while idle
+- `stm32spectrum/spectrum_project.py` — standard-library versioned project
+  settings (`*.spectrum-project.json`) and reference capture
+  (`*.spectrum-ref.json`) serialization/validation shared by both GUIs.
+- `stm32spectrum/spectrum_waterfall.py` — standard-library timestamped bounded
+  waterfall history, adaptive long-duration decimation, gzip-JSON waterfall
+  log persistence (`*.spectrum-waterfall.json.gz`) and colour-map LUTs.
 - `stm32spectrum/gui/spectrum_window.py`, `spectrum_app.py` — PySide6 desktop
   spectrum window (dual-channel production GUI: dual-channel plot, dBFS/dBc, linear/log frequency, custom
   frequency Start/Stop + Full span, dockable Setup & Display panel, standard
@@ -39,15 +45,26 @@ stm32-spectrum spectrum --board 192.168.1.60 --data-port 5002
   traces, numbered frequency/dB
   markers with M1 deltas, selectable marker rows with Delete marker button or
   Delete key, auto Hz/kHz/MHz frequency readouts, CH0/CH1 Max Hold / Min Hold /
-  linear-power Average traces, waterfall + phase plot, CSV/PNG export, analyzer
-  controls, PID lock).
+  linear-power Average traces, waterfall + phase plot, Setup > Rename Channels
+  custom names, marker-channel selector including reference CH0/CH1 markers for
+  live-vs-reference comparisons, quick-access toolbar buttons for Peak marker,
+  CH0/CH1/Ref display, Spectrum/Waterfall/Markers/Phase views and Max/Min hold,
+  project save/load, reference capture save/load/overlay with Reference
+  toggle/Clear Reference, configurable history time, timestamp axis, colour
+  maps/legend and waterfall log save/load, CSV/PNG export, analyzer controls,
+  PID lock).
 - `stm32spectrum/gui/spectrum_hf_window.py`, `spectrum_hf_app.py` — cloned
   single-channel High-Frequency GUI (CH0-only, `CH0 live` toggle to hide the
   live trace and show only Max/Min/Avg traces, auto Hz/kHz/MHz frequency
   readouts/markers, selectable marker deletion, CH0-only spectrum/waterfall,
   profiles for 5.4 MSPS max/2.7 MHz, 3.6/4.8 dual-interleaved fallbacks and
   experimental 7.2 MSPS/3.6 MHz, ADC resolution/FFT/window/avg/fps controls,
-  CSV/PNG export, PID lock).
+  custom CH0/reference names, marker-channel selector with reference CH0
+  marker comparisons, quick-access toolbar buttons for Peak marker, CH0/Ref
+  display, views and Max/Min hold, HF project save/load with dynamic Nyquist
+  limits, CH0 reference capture save/load/clear overlay, timestamped colourful
+  waterfall history with colour legend/log save/load, CSV/PNG export, PID
+  lock).
 - `stm32spectrum/spectrum_traces.py` — pure-Python marker interpolation/delta
   and hold/average trace math.
 - `stm32spectrum/pidlock.py`, `paths.py` — single-owner data-port lock.

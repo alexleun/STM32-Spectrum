@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from .. import spectrum_project as project_io
 from ..protocol import SPECTRUM_FFT_SIZES
 from ..spectrum_math import peak_thd
 from ..spectrum_traces import DB_FLOOR, marker_reading
@@ -44,6 +45,7 @@ from .spectrum_window import (
     CH0_COLOR,
     PLOT_BG,
     PLOT_FG,
+    REF_CH0_COLOR,
     WINDOW_LABELS,
     WINDOWS,
     SpectrumWindow,
@@ -89,6 +91,15 @@ HF_RESOLUTIONS = (12, 10, 8)
 
 class SpectrumHFWindow(SpectrumWindow):
     """Single-channel high-frequency spectrum GUI."""
+
+    PROJECT_GUI = project_io.GUI_HF
+    DEFAULT_CHANNEL_NAMES = project_io.HF_CHANNEL_NAMES
+    MARKER_CHANNEL_KEYS = ("ch0", "ref0")
+    WATERFALL_CHANNELS = 1
+    CHANNEL_NAME_FIELDS = (
+        ("ch0", "CH0 channel name"),
+        ("ref0", "Reference CH0 name"),
+    )
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -142,6 +153,11 @@ class SpectrumHFWindow(SpectrumWindow):
             "Show the live CH0 spectrum; turn off to view only Max/Min/Average traces"
         )
         self.ch0_check.toggled.connect(self._update_curves)
+        self.ref_check = QCheckBox("Reference")
+        self.ref_check.setChecked(False)
+        self.ref_check.setEnabled(False)
+        self.ref_check.setToolTip("Show the loaded CH0 reference capture overlay")
+        self.ref_check.toggled.connect(self._update_reference_curves)
         self.log_check = QCheckBox("Log frequency")
         self.log_check.toggled.connect(self._on_log_axis)
         self.legend_check = QCheckBox("Legend")
@@ -192,6 +208,12 @@ class SpectrumHFWindow(SpectrumWindow):
             "Add next-highest CH0 peak marker inside the selected frequency range"
         )
         self.peak_marker_btn.clicked.connect(self._add_peak_marker)
+        self.marker_channel_combo = QComboBox()
+        for key in self.MARKER_CHANNEL_KEYS:
+            self.marker_channel_combo.addItem(self._channel_names.get(key, key), key)
+        self.marker_channel_combo.setToolTip(
+            "Channel used for Peak marker and click-to-add markers"
+        )
         self.marker_click_check = QCheckBox("Click to add marker")
         self.marker_click_check.setChecked(False)
         self.clear_markers_btn = QPushButton("Clear markers")
@@ -245,6 +267,7 @@ class SpectrumHFWindow(SpectrumWindow):
         display_group = QGroupBox("Display (CH0 only)")
         display_grid = QGridLayout(display_group)
         display_grid.addWidget(self.ch0_check, 0, 0, 1, 2)
+        display_grid.addWidget(self.ref_check, 0, 2, 1, 2)
         display_grid.addWidget(QLabel("Scale"), 1, 0)
         display_grid.addWidget(self.amp_combo, 1, 1)
         display_grid.addWidget(self.log_check, 1, 2, 1, 2)
@@ -256,6 +279,7 @@ class SpectrumHFWindow(SpectrumWindow):
         display_grid.addWidget(self.freq_stop_spin, 3, 3)
         display_grid.addWidget(self.full_span_btn, 4, 0, 1, 4)
         dock_layout.addWidget(display_group)
+        dock_layout.addWidget(self._build_waterfall_settings_group())
 
         traces_group = QGroupBox("Traces")
         traces_grid = QGridLayout(traces_group)
@@ -269,10 +293,12 @@ class SpectrumHFWindow(SpectrumWindow):
 
         markers_group = QGroupBox("Markers")
         markers_grid = QGridLayout(markers_group)
-        markers_grid.addWidget(self.peak_marker_btn, 0, 0)
-        markers_grid.addWidget(self.marker_click_check, 0, 1)
-        markers_grid.addWidget(self.delete_marker_btn, 1, 0)
-        markers_grid.addWidget(self.clear_markers_btn, 1, 1)
+        markers_grid.addWidget(QLabel("Marker channel"), 0, 0)
+        markers_grid.addWidget(self.marker_channel_combo, 0, 1)
+        markers_grid.addWidget(self.peak_marker_btn, 1, 0)
+        markers_grid.addWidget(self.marker_click_check, 1, 1)
+        markers_grid.addWidget(self.delete_marker_btn, 2, 0)
+        markers_grid.addWidget(self.clear_markers_btn, 2, 1)
         dock_layout.addWidget(markers_group)
 
         views_group = QGroupBox("Views")
@@ -302,6 +328,12 @@ class SpectrumHFWindow(SpectrumWindow):
         self.legend_item = self.plot.addLegend(offset=(8, 8))
         self.legend_item.setVisible(False)
         self.curve0 = self.plot.plot([], [], pen=pg.mkPen(CH0_COLOR, width=2), name="CH0")
+        self.ref_curve0 = self.plot.plot(
+            [], [],
+            pen=pg.mkPen(REF_CH0_COLOR, width=1, style=Qt.DashLine),
+            name="Ref CH0",
+        )
+        self.ref_curve0.setVisible(False)
         self.max_curve = self.plot.plot([], [], pen=pg.mkPen("#ff6b6b", width=1), name="Max hold")
         self.min_curve = self.plot.plot([], [], pen=pg.mkPen("#4dabf7", width=1), name="Min hold")
         self.avg_curve = self.plot.plot([], [], pen=pg.mkPen("#ffd43b", width=1), name="Avg trace")
@@ -325,14 +357,8 @@ class SpectrumHFWindow(SpectrumWindow):
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         splitter.addWidget(self.plot)
 
-        self.waterfall_plot = pg.PlotWidget(title="CH0 Waterfall (Frequency X / History Y)")
-        self.waterfall_plot.setBackground(PLOT_BG)
-        self.waterfall_plot.setLabel("left", "History", units="s")
-        self.waterfall_plot.setLabel("bottom", "Frequency", units="Hz")
-        self.waterfall_img = pg.ImageItem(axisOrder="row-major")
-        self.waterfall_plot.addItem(self.waterfall_img)
-        self.waterfall_plot.setYRange(-self._history_rows / 15.0, 0.0, padding=0)
-        splitter.addWidget(self.waterfall_plot)
+        self.waterfall_panel = self._create_waterfall_view()
+        splitter.addWidget(self.waterfall_panel)
         splitter.setSizes([560, 240])
         root.addWidget(splitter, 1)
 
@@ -377,6 +403,7 @@ class SpectrumHFWindow(SpectrumWindow):
     def _build_menus(self) -> None:
         menu_bar = self.menuBar()
         file_menu = menu_bar.addMenu("&File")
+        self._add_project_file_actions(file_menu)
         self.export_action = QAction("&Export CSV...", self)
         self.export_action.triggered.connect(lambda: self._on_export_csv())
         file_menu.addAction(self.export_action)
@@ -395,6 +422,9 @@ class SpectrumHFWindow(SpectrumWindow):
         self.controls_action.toggled.connect(self.control_dock.setVisible)
         self.control_dock.visibilityChanged.connect(self.controls_action.setChecked)
         setup_menu.addAction(self.controls_action)
+        self.rename_channels_action = QAction("Rename Channels...", self)
+        self.rename_channels_action.triggered.connect(lambda: self._on_rename_channels())
+        setup_menu.addAction(self.rename_channels_action)
         setup_menu.addSeparator()
         self.default_action = QAction("Default Settings", self)
         self.default_action.triggered.connect(lambda: self._on_default())
@@ -440,6 +470,53 @@ class SpectrumHFWindow(SpectrumWindow):
         self.toolbar.addSeparator()
         self.toolbar.addWidget(self.default_btn)
         self.toolbar.addWidget(self.auto_btn)
+        self._add_quick_toolbar_buttons()
+
+    def _add_quick_toolbar_buttons(self) -> None:
+        self.toolbar.addSeparator()
+        self.peak_marker_toolbar_btn = QPushButton("Peak marker")
+        self.peak_marker_toolbar_btn.setToolTip(
+            "Add next-highest peak marker on the selected marker channel"
+        )
+        self.peak_marker_toolbar_btn.clicked.connect(self._add_peak_marker)
+        self.toolbar.addWidget(self.peak_marker_toolbar_btn)
+
+        self.toolbar.addSeparator()
+        self.ch0_display_btn = self._make_toolbar_toggle(
+            self._channel_names["ch0"], self.ch0_check, "Enable/disable live CH0 display"
+        )
+        self.ref_display_btn = self._make_toolbar_toggle(
+            self._channel_names["ref0"],
+            self.ref_check,
+            "Enable/disable reference display",
+        )
+        self.toolbar.addWidget(self.ch0_display_btn)
+        self.toolbar.addWidget(self.ref_display_btn)
+
+        self.toolbar.addSeparator()
+        self.spectrum_view_btn = self._make_toolbar_toggle(
+            "Spectrum", self.show_spectrum_check, "Enable/disable Spectrum view"
+        )
+        self.waterfall_view_btn = self._make_toolbar_toggle(
+            "Waterfall", self.show_waterfall_check, "Enable/disable Waterfall view"
+        )
+        self.markers_view_btn = self._make_toolbar_toggle(
+            "Markers", self.show_markers_check, "Enable/disable Marker table view"
+        )
+        self.toolbar.addWidget(self.spectrum_view_btn)
+        self.toolbar.addWidget(self.waterfall_view_btn)
+        self.toolbar.addWidget(self.markers_view_btn)
+
+        self.toolbar.addSeparator()
+        self.max_hold_btn = self._make_toolbar_toggle(
+            "Max hold", self.max_check, "Enable/disable Max hold trace"
+        )
+        self.min_hold_btn = self._make_toolbar_toggle(
+            "Min hold", self.min_check, "Enable/disable Min hold trace"
+        )
+        self.toolbar.addWidget(self.max_hold_btn)
+        self.toolbar.addWidget(self.min_hold_btn)
+        self._sync_toolbar_buttons()
 
     # -- HF profile/analyzer controls --------------------------------------
 
@@ -460,6 +537,193 @@ class SpectrumHFWindow(SpectrumWindow):
             "avg": int(self.avg_spin.value()),
             "fps": int(self.fps_spin.value()),
         }
+
+    def collect_project_settings(self) -> dict:
+        profile = self.current_profile()
+        return {
+            "connection": {
+                "board": self.board_edit.text().strip() or self.client.board,
+            },
+            "channel_names": dict(self._channel_names),
+            "waterfall": self._collect_waterfall_settings(),
+            "analyzer": {
+                "profile": profile["id"],
+                "mode": profile["mode"],
+                "clock": int(profile["clock"]),
+                "rate": int(profile["rate"]),
+                "res": int(self.res_combo.currentData()),
+                "fft_size": int(self.fft_combo.currentData()),
+                "window": str(self.window_combo.currentData()),
+                "avg": int(self.avg_spin.value()),
+                "fps": int(self.fps_spin.value()),
+            },
+            "display": {
+                "amp_scale": self.amp_combo.currentText(),
+                "log_frequency": self.log_check.isChecked(),
+                "legend": self.legend_check.isChecked(),
+                "cursor": self.cursor_check.isChecked(),
+                "ch0_live": self.ch0_check.isChecked(),
+                "freq_start_khz": float(self.freq_start_spin.value()),
+                "freq_stop_khz": float(self.freq_stop_spin.value()),
+            },
+            "traces": {
+                "max_enabled": self.max_check.isChecked(),
+                "min_enabled": self.min_check.isChecked(),
+                "avg_enabled": self.avg_check.isChecked(),
+                "avg_frames": int(self.avg_frames_spin.value()),
+            },
+            "markers": [
+                {"bin": int(marker["bin"]), "channel": marker["channel"]}
+                for marker in self._markers
+            ],
+            "views": {
+                "spectrum": self.show_spectrum_check.isChecked(),
+                "waterfall": self.show_waterfall_check.isChecked(),
+                "marker_table": self.show_markers_check.isChecked(),
+                "marker_click_add": self.marker_click_check.isChecked(),
+                "controls_visible": self.controls_action.isChecked(),
+                "marker_channel": self._selected_marker_channel(),
+            },
+        }
+
+    def _apply_hf_project_to_board(self, analyzer: dict, board: str) -> str | None:
+        if not self._board_connected():
+            return None
+        if str(getattr(self.client, "board", "")) != board:
+            return f"Project loaded; board is {board} (use Connect/Start to switch)"
+        was_streaming = self._streaming
+        try:
+            if was_streaming:
+                self.client.stop()
+                self._streaming = False
+            self.client.command(f"ADCMODE {analyzer['mode']}")
+            self.client.command(f"CLOCK {analyzer['clock']}")
+            self.client.command(f"RES {analyzer['res']}")
+            self.client.command("FORMAT SPECTRUM")
+            self.client.command(f"RATE {analyzer['rate']}")
+            self.client.command(f"FFT {analyzer['fft_size']}")
+            self.client.command(f"WINDOW {analyzer['window']}")
+            self.client.command(f"AVG {analyzer['avg']}")
+            self.client.command(f"FPS {analyzer['fps']}")
+            try:
+                self.client.hello()
+            except Exception:
+                pass
+            if was_streaming:
+                self.client.start()
+                self._streaming = True
+            return None
+        except Exception as exc:
+            if was_streaming:
+                try:
+                    self.client.start()
+                    self._streaming = True
+                except Exception:
+                    self._streaming = False
+            return f"Project loaded; config error: {exc}"
+
+    def apply_project_settings(self, data: dict) -> str:
+        normalized = project_io.validate_project(data, expected_gui=self.PROJECT_GUI)
+        connection = normalized["connection"]
+        analyzer = normalized["analyzer"]
+        display = normalized["display"]
+        traces = normalized["traces"]
+        views = normalized["views"]
+        widgets = [
+            self.board_edit,
+            self.profile_combo,
+            self.fft_combo,
+            self.window_combo,
+            self.avg_spin,
+            self.fps_spin,
+            self.res_combo,
+            self.amp_combo,
+            self.log_check,
+            self.legend_check,
+            self.cursor_check,
+            self.ch0_check,
+            self.freq_start_spin,
+            self.freq_stop_spin,
+            self.max_check,
+            self.min_check,
+            self.avg_check,
+            self.avg_frames_spin,
+            self.marker_channel_combo,
+            self.marker_click_check,
+            self.show_spectrum_check,
+            self.show_waterfall_check,
+            self.show_markers_check,
+            self.controls_action,
+        ]
+        blocked = [(widget, widget.blockSignals(True)) for widget in widgets]
+        try:
+            self.board_edit.setText(connection["board"])
+            profile_index = next(
+                (
+                    index
+                    for index, profile in enumerate(HF_PROFILES)
+                    if profile["id"] == analyzer["profile"]
+                ),
+                0,
+            )
+            self.profile_combo.setCurrentIndex(profile_index)
+            self._sync_frequency_spin_limits()
+            self._select_combo_data(self.fft_combo, analyzer["fft_size"])
+            self._select_combo_data(self.window_combo, analyzer["window"])
+            self.avg_spin.setValue(analyzer["avg"])
+            self.fps_spin.setValue(analyzer["fps"])
+            self._select_combo_data(self.res_combo, analyzer["res"])
+            self.amp_combo.setCurrentText(display["amp_scale"])
+            self.log_check.setChecked(display["log_frequency"])
+            self.legend_check.setChecked(display["legend"])
+            self.cursor_check.setChecked(display["cursor"])
+            self.ch0_check.setChecked(display["ch0_live"])
+            self.freq_start_spin.setValue(display["freq_start_khz"])
+            self.freq_stop_spin.setValue(display["freq_stop_khz"])
+            self.max_check.setChecked(traces["max_enabled"])
+            self.min_check.setChecked(traces["min_enabled"])
+            self.avg_check.setChecked(traces["avg_enabled"])
+            self.avg_frames_spin.setValue(traces["avg_frames"])
+            self.marker_channel_combo.setCurrentIndex(
+                max(0, self.marker_channel_combo.findData(views["marker_channel"]))
+            )
+            self.marker_click_check.setChecked(views["marker_click_add"])
+            self.show_spectrum_check.setChecked(views["spectrum"])
+            self.show_waterfall_check.setChecked(views["waterfall"])
+            self.show_markers_check.setChecked(views["marker_table"])
+            self.controls_action.setChecked(views["controls_visible"])
+        finally:
+            for widget, previous in blocked:
+                widget.blockSignals(previous)
+
+        self._channel_names = dict(normalized["channel_names"])
+        self._amp_db = display["amp_scale"]
+        self.plot.setLabel(
+            "left", "Magnitude", units="dBc" if self._amp_db == "dBc" else "dBFS"
+        )
+        self._log_axis = display["log_frequency"]
+        self.plot.getPlotItem().setLogMode(x=self._log_axis, y=False)
+        for accumulator in self._trace_accumulators:
+            accumulator.set_avg_frames(traces["avg_frames"])
+            accumulator.reset()
+        self._waterfall_history.clear()
+        self._waterfall_sample_rate_hz = None
+        self._waterfall_fft_size = None
+        self._cursor_freq_hz = None
+        self.cursor_vline.setVisible(False)
+        self.cursor_hline.setVisible(False)
+        self.cursor_label.setText("Cursor: --")
+        self.legend_item.setVisible(display["legend"])
+        self.control_dock.setVisible(views["controls_visible"])
+        self._apply_waterfall_settings(normalized["waterfall"])
+        self._restore_markers(normalized["markers"])
+        self._on_view_toggled()
+        self._apply_frequency_range()
+        self._update_curves()
+        self._refresh_channel_display()
+        self._update_reference_curves()
+        board_message = self._apply_hf_project_to_board(analyzer, connection["board"])
+        return board_message or "Project loaded"
 
     def apply_config(self) -> None:
         cfg = self.selected_config()
@@ -537,6 +801,7 @@ class SpectrumHFWindow(SpectrumWindow):
     def _update_curves(self, *_args) -> None:
         frame = self._last_frame
         if frame is None:
+            self._update_reference_curves()
             return
         x = self._frequency_axis(frame)
         y0 = self._ch0_display(frame)
@@ -546,29 +811,36 @@ class SpectrumHFWindow(SpectrumWindow):
         self._update_markers(frame)
         if self.cursor_check.isChecked() and self._cursor_freq_hz is not None:
             self._update_cursor(self._cursor_freq_hz)
+        self._update_reference_curves()
 
     def _push_waterfall(self, frame) -> None:
-        row = np.asarray(frame.mag_ch0, dtype=np.float32) / 256.0 - 120.0
-        if row.shape[0] != self._waterfall.shape[1]:
-            self._waterfall = np.full(
-                (self._history_rows, row.shape[0]), -120.0, dtype=np.float32
-            )
-        self._waterfall = np.roll(self._waterfall, -1, axis=0)
-        self._waterfall[-1, :] = row
-        max_freq = float(frame.sample_rate_hz) / 2.0
-        self.waterfall_img.setImage(self._waterfall, autoLevels=False, levels=(-120.0, 0.0))
-        self.waterfall_img.setRect(
-            QRectF(0.0, -self._history_rows * 0.1, max_freq, self._history_rows * 0.1)
-        )
-        fmin, fmax = self._frequency_range_hz()
-        self.waterfall_plot.setXRange(fmin, fmax, padding=0)
+        super()._push_waterfall(frame)
 
     def _update_peak(self, frame) -> None:
         p0 = peak_thd(frame.mag_ch0, frame.sample_rate_hz, frame.fft_size)
         self.peak_label.setText(
-            f"Peak CH0: {format_frequency_hz(p0.freq_hz)}  {p0.dbfs:+.2f} dBFS  "
-            f"THD {p0.thd_percent:.2f}%"
+            f"Peak {self._channel_names['ch0']}: {format_frequency_hz(p0.freq_hz)}  "
+            f"{p0.dbfs:+.2f} dBFS  THD {p0.thd_percent:.2f}%"
         )
+
+    def _refresh_channel_display(self) -> None:
+        names = self._channel_names
+        self.ch0_check.setText(f"{names['ch0']} live")
+        if hasattr(self, "ch0_display_btn"):
+            self.ch0_display_btn.setText(names["ch0"])
+            self.ref_display_btn.setText(names["ref0"])
+        for key in self.MARKER_CHANNEL_KEYS:
+            index = self.marker_channel_combo.findData(key)
+            if index >= 0:
+                self.marker_channel_combo.setItemText(index, names.get(key, key))
+        self._set_legend_name(self.curve0, names["ch0"])
+        self._set_legend_name(self.ref_curve0, names["ref0"])
+        self._sync_toolbar_buttons()
+        if self._last_frame is not None:
+            self._update_peak(self._last_frame)
+        if self._cursor_freq_hz is not None:
+            self._update_cursor(self._cursor_freq_hz)
+        self._update_markers(self._last_frame)
 
     def _on_log_axis(self, checked: bool) -> None:
         self._log_axis = checked
@@ -590,13 +862,7 @@ class SpectrumHFWindow(SpectrumWindow):
         return 0
 
     def _marker_records(self, frame):
-        records = []
-        for marker in self._markers:
-            reading = marker_reading(
-                frame.mag_ch0, frame.sample_rate_hz, frame.fft_size, int(marker["bin"])
-            )
-            records.append((int(marker["bin"]), 0, reading))
-        return records
+        return super()._marker_records(frame)
 
     def _update_cursor(self, freq_hz: float, view_x: float | None = None) -> None:
         self._cursor_freq_hz = freq_hz
@@ -609,7 +875,8 @@ class SpectrumHFWindow(SpectrumWindow):
         raw_db = frame.mag_ch0[bin_index] / 256.0 - 120.0
         freq = bin_index * frame.sample_rate_hz / frame.fft_size
         self.cursor_label.setText(
-            f"Cursor: {format_frequency_hz(freq)}  CH0 {raw_db:+.2f} dBFS"
+            f"Cursor: {format_frequency_hz(freq)}  "
+            f"{self._channel_names['ch0']} {raw_db:+.2f} dBFS"
         )
         if not self.cursor_check.isChecked():
             self.cursor_vline.setVisible(False)
@@ -637,6 +904,7 @@ class SpectrumHFWindow(SpectrumWindow):
         self.avg_spin.setValue(4)
         self.fps_spin.setValue(15)
         self._select_combo_data(self.res_combo, 12)
+        self._channel_names = dict(self.DEFAULT_CHANNEL_NAMES)
         self.amp_combo.setCurrentText("dBFS")
         self.log_check.setChecked(False)
         self.legend_check.setChecked(False)
@@ -648,12 +916,15 @@ class SpectrumHFWindow(SpectrumWindow):
         self.min_check.setChecked(False)
         self.avg_check.setChecked(False)
         self.avg_frames_spin.setValue(16)
+        self.marker_channel_combo.setCurrentIndex(0)
         self.marker_click_check.setChecked(False)
         self.show_spectrum_check.setChecked(True)
         self.show_waterfall_check.setChecked(True)
         self.show_markers_check.setChecked(True)
         self._clear_traces()
         self._clear_markers()
+        self._apply_waterfall_settings(dict(project_io.WATERFALL_DEFAULTS))
+        self._refresh_channel_display()
         self._cursor_freq_hz = None
         self.cursor_vline.setVisible(False)
         self.cursor_hline.setVisible(False)
@@ -753,7 +1024,7 @@ class SpectrumHFWindow(SpectrumWindow):
         )
 
     def _refresh_status(self) -> None:
-        if self._closed:
+        if self._closed or time.monotonic() < self._status_override_until:
             return
         try:
             stats = self.client.snapshot()
