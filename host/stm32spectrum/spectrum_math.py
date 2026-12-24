@@ -46,20 +46,35 @@ def peak_thd(
     Parabolic interpolation on the dB bins refines the frequency and peak
     level. THD sums harmonic amplitudes 2..N over the fundamental.
     """
-    bins = len(magnitudes)
+    return peak_thd_from_db(
+        decode_bins(magnitudes),
+        sample_rate_hz,
+        fft_size,
+        harmonics=harmonics,
+    )
+
+
+def peak_thd_from_db(
+    db: tuple[float, ...] | list[float],
+    sample_rate_hz: int,
+    fft_size: int,
+    *,
+    harmonics: int = 5,
+) -> PeakResult:
+    """Estimate peak frequency/dBFS and THD(%) from dBFS bin levels."""
+    bins = len(db)
     if bins < 3 or sample_rate_hz <= 0 or fft_size <= 0:
         return PeakResult(0.0, DB_FLOOR, 0.0, 0)
 
-    db = decode_bins(magnitudes)
     # Ignore DC (bin 0 at the end of the list).
     peak = 1
     for k in range(2, bins):
         if db[k] > db[peak]:
             peak = k
 
-    y0 = db[peak - 1]
-    y1 = db[peak]
-    y2 = db[peak + 1] if peak + 1 < bins else y1
+    y0 = float(db[peak - 1])
+    y1 = float(db[peak])
+    y2 = float(db[peak + 1]) if peak + 1 < bins else y1
     denom = y0 - 2.0 * y1 + y2
     delta = 0.5 * (y0 - y2) / denom if denom != 0.0 else 0.0
     if abs(delta) > 0.5:
@@ -71,7 +86,7 @@ def peak_thd(
     def amp(k: int) -> float:
         if k < 0 or k >= bins:
             return 0.0
-        return 10.0 ** ((db[k] - peak_db) / 20.0)
+        return 10.0 ** ((float(db[k]) - peak_db) / 20.0)
 
     fundamental = 10.0 ** ((peak_db - peak_db) / 20.0)  # 1.0 at fundamental
     harm_power = 0.0

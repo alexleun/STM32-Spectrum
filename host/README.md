@@ -36,6 +36,9 @@ stm32-spectrum spectrum --board 192.168.1.60 --data-port 5002
 - `stm32spectrum/spectrum_waterfall.py` — standard-library timestamped bounded
   waterfall history, adaptive long-duration decimation, gzip-JSON waterfall
   log persistence (`*.spectrum-waterfall.json.gz`) and colour-map LUTs.
+- `stm32spectrum/spectrum_compensation.py` — standard-library Max-hold response
+  calibration files (`*.spectrum-response.json`) and adjustable frequency
+  response compensation math.
 - `stm32spectrum/gui/spectrum_window.py`, `spectrum_app.py` — PySide6 desktop
   spectrum window (dual-channel production GUI: dual-channel plot, dBFS/dBc, linear/log frequency, custom
   frequency Start/Stop + Full span, dockable Setup & Display panel, standard
@@ -51,8 +54,9 @@ stm32-spectrum spectrum --board 192.168.1.60 --data-port 5002
   CH0/CH1/Ref display, Spectrum/Waterfall/Markers/Phase views and Max/Min hold,
   project save/load, reference capture save/load/overlay with Reference
   toggle/Clear Reference, configurable history time, timestamp axis, colour
-  maps/legend and waterfall log save/load, CSV/PNG export, analyzer controls,
-  PID lock).
+  maps/legend and waterfall log save/load, max-hold response calibration and
+  adjustable frequency-response compensation, CSV/PNG export, analyzer
+  controls, PID lock).
 - `stm32spectrum/gui/spectrum_hf_window.py`, `spectrum_hf_app.py` — cloned
   single-channel High-Frequency GUI (CH0-only, `CH0 live` toggle to hide the
   live trace and show only Max/Min/Avg traces, auto Hz/kHz/MHz frequency
@@ -63,8 +67,8 @@ stm32-spectrum spectrum --board 192.168.1.60 --data-port 5002
   marker comparisons, quick-access toolbar buttons for Peak marker, CH0/Ref
   display, views and Max/Min hold, HF project save/load with dynamic Nyquist
   limits, CH0 reference capture save/load/clear overlay, timestamped colourful
-  waterfall history with colour legend/log save/load, CSV/PNG export, PID
-  lock).
+  waterfall history with colour legend/log save/load, max-hold response
+  calibration and adjustable compensation, CSV/PNG export, PID lock).
 - `stm32spectrum/spectrum_traces.py` — pure-Python marker interpolation/delta
   and hold/average trace math.
 - `stm32spectrum/pidlock.py`, `paths.py` — single-owner data-port lock.

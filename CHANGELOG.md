@@ -11,6 +11,18 @@ listed alongside each release.
 
 - Nothing yet.
 
+## [0.6.0] - 2026-12-24
+
+### Added
+
+- Max hold response calibration (`*.spectrum-response.json`) and adjustable
+  frequency-response compensation: save raw Max hold, load/clear calibration,
+  reference mode (max/fixed/frequency), strength, offset, smoothing and
+  max boost/cut clamps; corrected live spectrum/readouts/markers/traces/CSV
+  while raw frames/reference/waterfall remain untouched; compensation settings
+  and embedded calibration persist in project files.
+- Added `docs/QUICK_COMMANDS.md` quick command reference.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added
@@ -120,7 +132,8 @@ First public release: firmware **1.3.0** and host package **0.3.0**.
   [README.md](README.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md).
 - OpenSpec: all capability specs pass strict validation.
 
-[Unreleased]: https://github.com/alexleun/STM32-Spectrum/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/alexleun/STM32-Spectrum/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/alexleun/STM32-Spectrum/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/alexleun/STM32-Spectrum/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/alexleun/STM32-Spectrum/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/alexleun/STM32-Spectrum/releases/tag/v0.3.0

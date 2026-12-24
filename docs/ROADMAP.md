@@ -71,6 +71,15 @@ buttons and timestamped colourful waterfall history/logging (1–86400 s with
 adaptive decimation, colour maps/Grayscale and dBFS colour legend). Archived as
 `2026-12-24-add-gui-project-reference`; production firmware defaults unchanged.
 
+### Max hold frequency-response compensation — implemented and archived
+
+Added raw Max hold calibration save (`*.spectrum-response.json`) and adjustable
+frequency-response compensation (reference mode/reference dB/frequency,
+strength, offset, smoothing, boost/cut clamps) for live spectrum/readouts/
+markers/traces/CSV with raw data preservation and project persistence. Archived
+as `2026-12-24-add-frequency-response-compensation`; includes
+`docs/QUICK_COMMANDS.md`.
+
 ## Suspended
 
 ### M5 — Analog front end — suspended (hardware development)

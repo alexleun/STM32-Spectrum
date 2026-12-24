@@ -49,18 +49,21 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from .. import spectrum_compensation as compensation_io
 from .. import spectrum_project as project_io
 from .. import spectrum_waterfall as waterfall_io
 from ..protocol import SPECTRUM_FFT_SIZES, SPECTRUM_RATES
 from ..spectrum_client import SpectrumClient, SpectrumFrame
-from ..spectrum_math import peak_thd
+from ..spectrum_math import peak_thd, peak_thd_from_db
 from ..spectrum_traces import (
     DB_FLOOR,
     MarkerReading,
     TraceAccumulator,
     find_next_peak,
+    find_next_peak_db,
     marker_delta,
     marker_reading,
+    marker_reading_db,
 )
 
 PLOT_BG = "#0f141a"
@@ -215,6 +218,9 @@ class SpectrumWindow(QMainWindow):
     WATERFALL_FILE_FILTER = (
         "Waterfall log (*.spectrum-waterfall.json.gz);;Gzip files (*.gz);;All files (*)"
     )
+    RESPONSE_FILE_FILTER = (
+        "Frequency response calibration (*.spectrum-response.json);;JSON files (*.json)"
+    )
     CHANNEL_NAME_FIELDS = (
         ("ch0", "CH0 channel name"),
         ("ch1", "CH1 channel name"),
@@ -270,6 +276,12 @@ class SpectrumWindow(QMainWindow):
         self._selected_marker_index: int | None = None
         self._cursor_freq_hz: float | None = None
         self._reference: project_io.ReferenceCapture | None = None
+        self._compensation_calibration: compensation_io.ResponseCalibration | None = None
+        self._compensation_settings = compensation_io.CompensationSettings()
+        self._compensation_revision = 0
+        self._compensation_cache_key: tuple | None = None
+        self._compensation_cache: np.ndarray | None = None
+        self._compensation_error: str | None = None
         self._status_override_until = 0.0
         self._channel_names = dict(self.DEFAULT_CHANNEL_NAMES)
 
@@ -483,6 +495,7 @@ class SpectrumWindow(QMainWindow):
         display_grid.addWidget(self.full_span_btn, 5, 0, 1, 4)
         dock_layout.addWidget(display_group)
         dock_layout.addWidget(self._build_waterfall_settings_group())
+        dock_layout.addWidget(self._build_compensation_group())
 
         traces_group = QGroupBox("Traces")
         traces_grid = QGridLayout(traces_group)
@@ -1044,6 +1057,398 @@ class SpectrumWindow(QMainWindow):
     def _on_clear_waterfall(self) -> None:
         self.clear_waterfall()
 
+    # -- frequency-response compensation -----------------------------------
+
+    def _build_compensation_group(self) -> QGroupBox:
+        group = QGroupBox("Response compensation")
+        grid = QGridLayout(group)
+        self.comp_enable_check = QCheckBox("Enable compensation")
+        self.comp_enable_check.setChecked(self._compensation_settings.enabled)
+        self.comp_enable_check.setToolTip(
+            "Apply response correction to live spectrum/readouts/traces/CSV"
+        )
+        self.comp_status_label = QLabel("No calibration loaded")
+        self.comp_status_label.setWordWrap(True)
+        self.comp_save_max_btn = QPushButton("Save Max Hold...")
+        self.comp_save_max_btn.setToolTip(
+            "Save the selected live channel's raw Max hold trace as a calibration file"
+        )
+        self.comp_load_btn = QPushButton("Load Calibration...")
+        self.comp_clear_btn = QPushButton("Clear")
+        self.comp_ref_mode_combo = QComboBox()
+        for label, value in (
+            ("Max response", "max"),
+            ("Fixed level", "fixed"),
+            ("At frequency", "frequency"),
+        ):
+            self.comp_ref_mode_combo.addItem(label, value)
+        self.comp_ref_mode_combo.setCurrentIndex(
+            max(
+                0,
+                self.comp_ref_mode_combo.findData(
+                    self._compensation_settings.reference_mode
+                ),
+            )
+        )
+        self.comp_ref_db_spin = QDoubleSpinBox()
+        self.comp_ref_db_spin.setRange(-120.0, 60.0)
+        self.comp_ref_db_spin.setDecimals(2)
+        self.comp_ref_db_spin.setSuffix(" dB")
+        self.comp_ref_db_spin.setValue(self._compensation_settings.reference_db)
+        self.comp_ref_freq_spin = QDoubleSpinBox()
+        self.comp_ref_freq_spin.setRange(0.001, 1_000_000.0)
+        self.comp_ref_freq_spin.setDecimals(3)
+        self.comp_ref_freq_spin.setSuffix(" kHz")
+        self.comp_ref_freq_spin.setValue(
+            self._compensation_settings.reference_freq_hz / 1000.0
+        )
+        self.comp_strength_spin = QDoubleSpinBox()
+        self.comp_strength_spin.setRange(0.0, 100.0)
+        self.comp_strength_spin.setDecimals(1)
+        self.comp_strength_spin.setSuffix(" %")
+        self.comp_strength_spin.setValue(self._compensation_settings.strength_percent)
+        self.comp_offset_spin = QDoubleSpinBox()
+        self.comp_offset_spin.setRange(-60.0, 60.0)
+        self.comp_offset_spin.setDecimals(2)
+        self.comp_offset_spin.setSuffix(" dB")
+        self.comp_offset_spin.setValue(self._compensation_settings.offset_db)
+        self.comp_smoothing_spin = QSpinBox()
+        self.comp_smoothing_spin.setRange(0, 201)
+        self.comp_smoothing_spin.setSuffix(" bins")
+        self.comp_smoothing_spin.setValue(self._compensation_settings.smoothing_bins)
+        self.comp_max_boost_spin = QDoubleSpinBox()
+        self.comp_max_boost_spin.setRange(0.0, 120.0)
+        self.comp_max_boost_spin.setDecimals(1)
+        self.comp_max_boost_spin.setSuffix(" dB")
+        self.comp_max_boost_spin.setValue(self._compensation_settings.max_boost_db)
+        self.comp_max_cut_spin = QDoubleSpinBox()
+        self.comp_max_cut_spin.setRange(0.0, 120.0)
+        self.comp_max_cut_spin.setDecimals(1)
+        self.comp_max_cut_spin.setSuffix(" dB")
+        self.comp_max_cut_spin.setValue(self._compensation_settings.max_cut_db)
+
+        grid.addWidget(self.comp_enable_check, 0, 0, 1, 2)
+        grid.addWidget(self.comp_status_label, 0, 2, 1, 2)
+        grid.addWidget(self.comp_save_max_btn, 1, 0)
+        grid.addWidget(self.comp_load_btn, 1, 1)
+        grid.addWidget(self.comp_clear_btn, 1, 2)
+        grid.addWidget(QLabel("Reference"), 2, 0)
+        grid.addWidget(self.comp_ref_mode_combo, 2, 1, 1, 3)
+        grid.addWidget(QLabel("Ref dB"), 3, 0)
+        grid.addWidget(self.comp_ref_db_spin, 3, 1)
+        grid.addWidget(QLabel("Ref freq"), 3, 2)
+        grid.addWidget(self.comp_ref_freq_spin, 3, 3)
+        grid.addWidget(QLabel("Strength"), 4, 0)
+        grid.addWidget(self.comp_strength_spin, 4, 1)
+        grid.addWidget(QLabel("Offset"), 4, 2)
+        grid.addWidget(self.comp_offset_spin, 4, 3)
+        grid.addWidget(QLabel("Smooth"), 5, 0)
+        grid.addWidget(self.comp_smoothing_spin, 5, 1)
+        grid.addWidget(QLabel("Boost"), 5, 2)
+        grid.addWidget(self.comp_max_boost_spin, 5, 3)
+        grid.addWidget(QLabel("Cut"), 6, 0)
+        grid.addWidget(self.comp_max_cut_spin, 6, 1)
+
+        self.comp_save_max_btn.clicked.connect(lambda: self._on_save_max_hold())
+        self.comp_load_btn.clicked.connect(lambda: self._on_load_compensation())
+        self.comp_clear_btn.clicked.connect(lambda: self._on_clear_compensation())
+        self.comp_enable_check.toggled.connect(
+            self._on_compensation_controls_changed
+        )
+        self.comp_ref_mode_combo.currentIndexChanged.connect(
+            self._on_compensation_controls_changed
+        )
+        for widget in (
+            self.comp_ref_db_spin,
+            self.comp_ref_freq_spin,
+            self.comp_strength_spin,
+            self.comp_offset_spin,
+            self.comp_max_boost_spin,
+            self.comp_max_cut_spin,
+        ):
+            widget.valueChanged.connect(self._on_compensation_controls_changed)
+        self.comp_smoothing_spin.valueChanged.connect(
+            self._on_compensation_controls_changed
+        )
+        self._update_compensation_control_states()
+        self._update_compensation_status()
+        return group
+
+    def _update_compensation_control_states(self) -> None:
+        mode = self.comp_ref_mode_combo.currentData()
+        self.comp_ref_db_spin.setEnabled(mode == "fixed")
+        self.comp_ref_freq_spin.setEnabled(mode == "frequency")
+
+    def _read_compensation_settings(self) -> compensation_io.CompensationSettings:
+        return compensation_io.validate_settings(
+            compensation_io.CompensationSettings(
+                enabled=self.comp_enable_check.isChecked(),
+                reference_mode=str(self.comp_ref_mode_combo.currentData() or "max"),
+                reference_db=float(self.comp_ref_db_spin.value()),
+                reference_freq_hz=float(self.comp_ref_freq_spin.value()) * 1000.0,
+                strength_percent=float(self.comp_strength_spin.value()),
+                offset_db=float(self.comp_offset_spin.value()),
+                smoothing_bins=int(self.comp_smoothing_spin.value()),
+                max_boost_db=float(self.comp_max_boost_spin.value()),
+                max_cut_db=float(self.comp_max_cut_spin.value()),
+            )
+        )
+
+    def _write_compensation_widgets(
+        self, settings: compensation_io.CompensationSettings
+    ) -> None:
+        widgets = [
+            self.comp_enable_check,
+            self.comp_ref_mode_combo,
+            self.comp_ref_db_spin,
+            self.comp_ref_freq_spin,
+            self.comp_strength_spin,
+            self.comp_offset_spin,
+            self.comp_smoothing_spin,
+            self.comp_max_boost_spin,
+            self.comp_max_cut_spin,
+        ]
+        blocked = [(widget, widget.blockSignals(True)) for widget in widgets]
+        try:
+            self.comp_enable_check.setChecked(settings.enabled)
+            self.comp_ref_mode_combo.setCurrentIndex(
+                max(0, self.comp_ref_mode_combo.findData(settings.reference_mode))
+            )
+            self.comp_ref_db_spin.setValue(settings.reference_db)
+            self.comp_ref_freq_spin.setValue(settings.reference_freq_hz / 1000.0)
+            self.comp_strength_spin.setValue(settings.strength_percent)
+            self.comp_offset_spin.setValue(settings.offset_db)
+            self.comp_smoothing_spin.setValue(settings.smoothing_bins)
+            self.comp_max_boost_spin.setValue(settings.max_boost_db)
+            self.comp_max_cut_spin.setValue(settings.max_cut_db)
+        finally:
+            for widget, previous in blocked:
+                widget.blockSignals(previous)
+        self._update_compensation_control_states()
+
+    def _on_compensation_controls_changed(self, *_args) -> None:
+        self._compensation_settings = self._read_compensation_settings()
+        self._compensation_revision += 1
+        self._compensation_cache_key = None
+        self._compensation_cache = None
+        self._compensation_error = None
+        self._update_compensation_control_states()
+        self._refresh_compensation_displays()
+
+    def _update_compensation_status(self) -> None:
+        if not hasattr(self, "comp_status_label"):
+            return
+        calibration = self._compensation_calibration
+        if calibration is None:
+            text = "No calibration loaded"
+        elif self._compensation_error:
+            text = f"Error: {self._compensation_error}"
+        elif self._compensation_settings.enabled:
+            text = f"Active: {calibration.label or 'response'} ({calibration.channel})"
+        else:
+            text = f"Loaded: {calibration.label or 'response'} ({calibration.channel}) - disabled"
+        self.comp_status_label.setText(text)
+
+    def _correction_for_frame(self, frame: SpectrumFrame) -> np.ndarray | None:
+        if (
+            not self._compensation_settings.enabled
+            or self._compensation_calibration is None
+        ):
+            return None
+        key = (
+            self._compensation_revision,
+            int(frame.sample_rate_hz),
+            int(frame.fft_size),
+            int(frame.bins),
+        )
+        if self._compensation_cache_key == key:
+            return self._compensation_cache
+        try:
+            correction = compensation_io.compute_correction(
+                self._compensation_calibration,
+                self._compensation_settings,
+                live_sample_rate_hz=int(frame.sample_rate_hz),
+                live_fft_size=int(frame.fft_size),
+                live_bins=int(frame.bins),
+            )
+            array = np.asarray(correction, dtype=np.float32)
+            if array.shape != (frame.bins,):
+                raise RuntimeError("correction length does not match frame bins")
+            self._compensation_error = None
+            self._compensation_cache = array
+        except Exception as exc:
+            self._compensation_error = str(exc)
+            self._compensation_cache = None
+            if hasattr(self, "status_label"):
+                self._set_status_message(f"Compensation error: {exc}")
+        self._compensation_cache_key = key
+        self._update_compensation_status()
+        return self._compensation_cache
+
+    def _frame_db_arrays(
+        self, frame: SpectrumFrame
+    ) -> tuple[np.ndarray, np.ndarray]:
+        db0 = np.asarray(frame.mag_ch0, dtype=np.float32) / 256.0 - 120.0
+        db1 = np.asarray(frame.mag_ch1, dtype=np.float32) / 256.0 - 120.0
+        correction = self._correction_for_frame(frame)
+        if correction is not None and len(correction) == frame.bins:
+            db0 = db0 + correction
+            db1 = db1 + correction
+        return db0, db1
+
+    def _refresh_compensation_displays(self) -> None:
+        self._compensation_cache_key = None
+        self._compensation_cache = None
+        self._update_compensation_status()
+        self._update_curves()
+        self._update_markers(self._last_frame)
+        if self._last_frame is not None:
+            self._update_peak(self._last_frame)
+        if self._cursor_freq_hz is not None and hasattr(self, "_update_cursor"):
+            self._update_cursor(self._cursor_freq_hz)
+
+    def _compensation_metadata_lines(self) -> list[str]:
+        calibration = self._compensation_calibration
+        settings = self._compensation_settings
+        active = bool(
+            settings.enabled
+            and calibration is not None
+            and self._compensation_error is None
+        )
+        return [
+            f"# compensation_enabled={str(active).lower()}",
+            f"# compensation_reference_mode={settings.reference_mode}",
+            f"# compensation_reference_db={settings.reference_db}",
+            f"# compensation_reference_freq_hz={settings.reference_freq_hz}",
+            f"# compensation_strength_percent={settings.strength_percent}",
+            f"# compensation_offset_db={settings.offset_db}",
+            f"# compensation_smoothing_bins={settings.smoothing_bins}",
+            f"# compensation_max_boost_db={settings.max_boost_db}",
+            f"# compensation_max_cut_db={settings.max_cut_db}",
+            f"# compensation_calibration={calibration.label if calibration else 'none'}",
+        ]
+
+    def _collect_project_compensation(self) -> dict:
+        settings = self._read_compensation_settings()
+        return compensation_io.project_compensation_payload(
+            settings,
+            self._compensation_calibration,
+            expected_gui=self.PROJECT_GUI,
+        )
+
+    def _apply_project_compensation(self, section: dict) -> None:
+        normalized = compensation_io.validate_project_compensation(
+            section, expected_gui=self.PROJECT_GUI
+        )
+        settings = compensation_io.settings_from_dict(normalized)
+        calibration = compensation_io.calibration_from_payload(
+            normalized.get("calibration")
+        )
+        self._compensation_settings = settings
+        self._compensation_calibration = calibration
+        self._compensation_revision += 1
+        self._compensation_cache_key = None
+        self._compensation_cache = None
+        self._compensation_error = None
+        self._write_compensation_widgets(settings)
+        self._update_compensation_status()
+
+    def build_response_calibration(self) -> compensation_io.ResponseCalibration:
+        channel_index = self._selected_trace_channel()
+        accumulator = self._trace_accumulators[channel_index]
+        frame = self._last_frame
+        if accumulator.frames == 0 or frame is None:
+            raise RuntimeError("no max hold data to save")
+        if len(accumulator.max_hold) != frame.bins:
+            raise RuntimeError("max hold data does not match current frame")
+        channel = "ch0" if channel_index == 0 else "ch1"
+        return compensation_io.response_from_max_hold(
+            accumulator.max_hold,
+            source_gui=self.PROJECT_GUI,
+            channel=channel,
+            sample_rate_hz=frame.sample_rate_hz,
+            fft_size=frame.fft_size,
+            window=frame.window,
+            avg=frame.avg,
+            app_version=__version__,
+        )
+
+    def save_max_hold_calibration(
+        self, path: str | Path
+    ) -> compensation_io.ResponseCalibration:
+        calibration = self.build_response_calibration()
+        return compensation_io.save_response_file(path, calibration)
+
+    def load_response_calibration(
+        self, path: str | Path
+    ) -> compensation_io.ResponseCalibration:
+        calibration = compensation_io.load_response_file(
+            path, expected_source_gui=self.PROJECT_GUI
+        )
+        self._compensation_calibration = calibration
+        self.comp_enable_check.blockSignals(True)
+        self.comp_enable_check.setChecked(True)
+        self.comp_enable_check.blockSignals(False)
+        self._compensation_settings = self._read_compensation_settings()
+        self._compensation_revision += 1
+        self._compensation_cache_key = None
+        self._compensation_cache = None
+        self._compensation_error = None
+        self._refresh_compensation_displays()
+        if self._compensation_error:
+            self._set_status_message(f"Compensation error: {self._compensation_error}")
+        else:
+            self._set_status_message(
+                f"Loaded compensation: {calibration.label} ({calibration.channel}, "
+                f"{calibration.sample_rate_hz} Hz, FFT {calibration.fft_size})"
+            )
+        return calibration
+
+    def clear_compensation(self) -> None:
+        self._compensation_calibration = None
+        self.comp_enable_check.blockSignals(True)
+        self.comp_enable_check.setChecked(False)
+        self.comp_enable_check.blockSignals(False)
+        self._compensation_settings = self._read_compensation_settings()
+        self._compensation_revision += 1
+        self._compensation_cache_key = None
+        self._compensation_cache = None
+        self._compensation_error = None
+        self._update_compensation_status()
+        self._refresh_compensation_displays()
+        self._set_status_message("Compensation cleared")
+
+    def _on_save_max_hold(self) -> None:
+        default_name = (
+            "spectrum.spectrum-response.json"
+            if self.PROJECT_GUI == project_io.GUI_PRODUCTION
+            else "hf.spectrum-response.json"
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save Max hold calibration", default_name, self.RESPONSE_FILE_FILTER
+        )
+        if not path:
+            return
+        try:
+            self.save_max_hold_calibration(path)
+            self._set_status_message(f"Saved max hold: {path}")
+        except Exception as exc:
+            self._set_status_message(f"Compensation error: {exc}")
+
+    def _on_load_compensation(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load frequency compensation", "", self.RESPONSE_FILE_FILTER
+        )
+        if not path:
+            return
+        try:
+            self.load_response_calibration(path)
+        except Exception as exc:
+            self._set_status_message(f"Compensation error: {exc}")
+
+    def _on_clear_compensation(self) -> None:
+        self.clear_compensation()
+
     def _add_project_file_actions(self, file_menu) -> None:
         self.save_project_action = QAction("Save &Project...", self)
         self.save_project_action.triggered.connect(lambda: self._on_save_project())
@@ -1071,6 +1476,20 @@ class SpectrumWindow(QMainWindow):
         self.clear_waterfall_action = QAction("Clear Waterfall", self)
         self.clear_waterfall_action.triggered.connect(lambda: self._on_clear_waterfall())
         file_menu.addAction(self.clear_waterfall_action)
+        file_menu.addSeparator()
+        self.save_max_hold_action = QAction("Save Max &Hold...", self)
+        self.save_max_hold_action.triggered.connect(lambda: self._on_save_max_hold())
+        file_menu.addAction(self.save_max_hold_action)
+        self.load_compensation_action = QAction("Load &Frequency Compensation...", self)
+        self.load_compensation_action.triggered.connect(
+            lambda: self._on_load_compensation()
+        )
+        file_menu.addAction(self.load_compensation_action)
+        self.clear_compensation_action = QAction("Clear &Compensation", self)
+        self.clear_compensation_action.triggered.connect(
+            lambda: self._on_clear_compensation()
+        )
+        file_menu.addAction(self.clear_compensation_action)
         file_menu.addSeparator()
 
     def _build_menus(self) -> None:
@@ -1316,6 +1735,7 @@ class SpectrumWindow(QMainWindow):
             },
             "channel_names": dict(self._channel_names),
             "waterfall": self._collect_waterfall_settings(),
+            "compensation": self._collect_project_compensation(),
             "analyzer": {
                 "rate": int(self.rate_combo.currentData()),
                 "fft_size": int(self.fft_combo.currentData()),
@@ -1379,6 +1799,11 @@ class SpectrumWindow(QMainWindow):
     def load_project(self, path: str | Path) -> dict:
         data = project_io.load_project_file(path, expected_gui=self.PROJECT_GUI)
         message = self.apply_project_settings(data)
+        if self._compensation_error:
+            message = (
+                f"{message or 'Project loaded'}; "
+                f"compensation error: {self._compensation_error}"
+            )
         self._set_status_message(message or "Project loaded")
         return data
 
@@ -1528,6 +1953,7 @@ class SpectrumWindow(QMainWindow):
         self.cursor_label.setText("Cursor: --")
         self.legend_item.setVisible(display["legend"])
         self.control_dock.setVisible(views["controls_visible"])
+        self._apply_project_compensation(normalized["compensation"])
         self._apply_waterfall_settings(normalized["waterfall"])
         self._restore_markers(normalized["markers"])
         self._on_view_toggled()
@@ -1742,8 +2168,7 @@ class SpectrumWindow(QMainWindow):
         x = np.arange(frame.bins, dtype=np.float64) * (
             float(frame.sample_rate_hz) / float(frame.fft_size)
         )
-        y0 = np.asarray(frame.mag_ch0, dtype=np.float32) / 256.0 - 120.0
-        y1 = np.asarray(frame.mag_ch1, dtype=np.float32) / 256.0 - 120.0
+        y0, y1 = self._frame_db_arrays(frame)
         if self._amp_db == "dBc":
             peak0 = float(np.max(y0[1:])) if len(y0) > 1 else float(np.max(y0))
             peak1 = float(np.max(y1[1:])) if len(y1) > 1 else float(np.max(y1))
@@ -1759,8 +2184,7 @@ class SpectrumWindow(QMainWindow):
         x = np.arange(frame.bins, dtype=np.float64) * (
             float(frame.sample_rate_hz) / float(frame.fft_size)
         )
-        raw0 = np.asarray(frame.mag_ch0, dtype=np.float32) / 256.0 - 120.0
-        raw1 = np.asarray(frame.mag_ch1, dtype=np.float32) / 256.0 - 120.0
+        raw0, raw1 = self._frame_db_arrays(frame)
         if self._log_axis:
             x = x[1:]
             raw0 = raw0[1:]
@@ -1815,12 +2239,19 @@ class SpectrumWindow(QMainWindow):
     def _update_trace_curves(self, x_math: np.ndarray) -> None:
         acc = self._trace_accumulators[self._trace_channel]
         has_data = acc.frames > 0
+        correction = (
+            self._correction_for_frame(self._last_frame)
+            if self._last_frame is not None
+            else None
+        )
         for curve, values, enabled in (
             (self.max_curve, acc.max_hold, self.max_check.isChecked()),
             (self.min_curve, acc.min_hold, self.min_check.isChecked()),
             (self.avg_curve, acc.avg, self.avg_check.isChecked()),
         ):
             arr = np.asarray(values, dtype=np.float32)
+            if correction is not None and len(correction) == len(arr):
+                arr = arr + correction
             if self._log_axis and len(arr) > 1:
                 arr = arr[1:]
             if len(arr) == len(x_math):
@@ -1896,6 +2327,11 @@ class SpectrumWindow(QMainWindow):
             self._set_status_message(self._no_marker_source_message(ch_key))
             return
         mags, rate, fft_size, bins = source
+        if ch_key in ("ch0", "ch1") and self._last_frame is not None:
+            db0, db1 = self._frame_db_arrays(self._last_frame)
+            db_values = db0 if ch_key == "ch0" else db1
+        else:
+            db_values = [float(v) / 256.0 + DB_FLOOR for v in mags]
         existing = [
             int(marker["bin"])
             for marker in self._markers
@@ -1907,8 +2343,8 @@ class SpectrumWindow(QMainWindow):
         end_bin = int(math.floor(fmax_hz / bin_hz + 1e-9)) if bin_hz > 0 else bins - 1
         start_bin = max(0, min(bins - 1, start_bin))
         end_bin = max(start_bin, min(bins - 1, end_bin))
-        peak_bin = find_next_peak(
-            mags, existing, start_bin=start_bin, end_bin=end_bin
+        peak_bin = find_next_peak_db(
+            db_values, existing, start_bin=start_bin, end_bin=end_bin
         )
         count = self._add_marker_at_bin_for_key(peak_bin, ch_key)
         if count is not None and self._marker_readings:
@@ -1976,9 +2412,17 @@ class SpectrumWindow(QMainWindow):
                 reading = MarkerReading(bin_index, 0.0, DB_FLOOR)
             else:
                 mags, sample_rate, fft_size, _bins = source
-                reading = marker_reading(
-                    mags, sample_rate, fft_size, bin_index
-                )
+                key = self._marker_channel_key(ch)
+                if key in ("ch0", "ch1") and frame is not None:
+                    db0, db1 = self._frame_db_arrays(frame)
+                    db_values = db0 if key == "ch0" else db1
+                    reading = marker_reading_db(
+                        db_values, sample_rate, fft_size, bin_index
+                    )
+                else:
+                    reading = marker_reading(
+                        mags, sample_rate, fft_size, bin_index
+                    )
             records.append((bin_index, ch, reading))
         return records
 
@@ -2113,8 +2557,9 @@ class SpectrumWindow(QMainWindow):
         self._render_waterfall()
 
     def _update_peak(self, frame: SpectrumFrame) -> None:
-        p0 = peak_thd(frame.mag_ch0, frame.sample_rate_hz, frame.fft_size)
-        p1 = peak_thd(frame.mag_ch1, frame.sample_rate_hz, frame.fft_size)
+        db0, db1 = self._frame_db_arrays(frame)
+        p0 = peak_thd_from_db(db0, frame.sample_rate_hz, frame.fft_size)
+        p1 = peak_thd_from_db(db1, frame.sample_rate_hz, frame.fft_size)
         phase_text = ""
         if frame.phase_centideg is not None:
             phase_text = f"  phase {frame.phase_centideg[p0.peak_bin] / 100.0:+.2f}°"
@@ -2153,10 +2598,11 @@ class SpectrumWindow(QMainWindow):
         if frame is None:
             self.cursor_label.setText("Cursor: --")
             return
+        db0_full, db1_full = self._frame_db_arrays(frame)
         bin_index = int(round(freq_hz * frame.fft_size / max(frame.sample_rate_hz, 1)))
         bin_index = max(0, min(frame.bins - 1, bin_index))
-        db0 = frame.mag_ch0[bin_index] / 256.0 - 120.0
-        db1 = frame.mag_ch1[bin_index] / 256.0 - 120.0
+        db0 = float(db0_full[bin_index])
+        db1 = float(db1_full[bin_index])
         freq = bin_index * frame.sample_rate_hz / frame.fft_size
         phase_text = ""
         if frame.phase_centideg is not None:
@@ -2174,9 +2620,8 @@ class SpectrumWindow(QMainWindow):
             self.cursor_hline.setVisible(False)
             return
         ch = self._selected_trace_channel()
-        mags = frame.mag_ch0 if ch == 0 else frame.mag_ch1
+        arr = db0_full if ch == 0 else db1_full
         if self._amp_db == "dBc":
-            arr = np.asarray(mags, dtype=np.float32) / 256.0 - 120.0
             peak = float(np.max(arr[1:])) if len(arr) > 1 else float(np.max(arr))
             display_db = float(arr[bin_index] - peak)
         else:
@@ -2199,6 +2644,7 @@ class SpectrumWindow(QMainWindow):
             f"# avg={frame.avg}",
             f"# frame_seq={frame.frame_seq}",
             f"# trace_channel=CH{self._trace_channel}",
+            *self._compensation_metadata_lines(),
         ]
         records = self._marker_records(frame)
         ref_reading = records[0][2] if records else None
@@ -2224,18 +2670,22 @@ class SpectrumWindow(QMainWindow):
         )
         acc = self._trace_accumulators[self._trace_channel]
         has_traces = acc.frames > 0 and len(acc.max_hold) >= frame.bins
+        correction = self._correction_for_frame(frame)
+        db0_all, db1_all = self._frame_db_arrays(frame)
         bin_hz = float(frame.sample_rate_hz) / float(frame.fft_size)
         for k in range(frame.bins):
-            db0 = frame.mag_ch0[k] / 256.0 - 120.0
-            db1 = frame.mag_ch1[k] / 256.0 - 120.0
+            db0 = float(db0_all[k])
+            db1 = float(db1_all[k])
             diff = db1 - db0
             phase = ""
             if frame.phase_centideg is not None:
                 phase = f"{frame.phase_centideg[k] / 100.0:.2f}"
             trace_fields = ""
             if has_traces:
+                offset = float(correction[k]) if correction is not None and k < len(correction) else 0.0
                 trace_fields = (
-                    f",{acc.max_hold[k]:.4f},{acc.min_hold[k]:.4f},{acc.avg[k]:.4f}"
+                    f",{acc.max_hold[k] + offset:.4f},"
+                    f"{acc.min_hold[k] + offset:.4f},{acc.avg[k] + offset:.4f}"
                 )
             lines.append(
                 f"{k * bin_hz:.6f},{db0:.4f},{db1:.4f},{diff:.4f},{diff:.4f},"

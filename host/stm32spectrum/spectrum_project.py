@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import spectrum_compensation as compensation_io
+
 PROJECT_SCHEMA = "stm32-spectrum-project"
 REFERENCE_SCHEMA = "stm32-spectrum-reference"
 SCHEMA_VERSION = 1
@@ -266,6 +268,12 @@ def validate_project(project: Any, *, expected_gui: str | None = None) -> dict[s
             "views.marker_channel must be one of: "
             + ", ".join(MARKER_CHANNEL_KEYS[gui])
         )
+    try:
+        compensation = compensation_io.validate_project_compensation(
+            data.get("compensation"), expected_gui=gui
+        )
+    except compensation_io.CompensationError as exc:
+        _fail(str(exc))
     views = {
         "spectrum": _require_bool(views_in.get("spectrum"), "views.spectrum"),
         "waterfall": _require_bool(views_in.get("waterfall"), "views.waterfall"),
@@ -284,6 +292,7 @@ def validate_project(project: Any, *, expected_gui: str | None = None) -> dict[s
         "connection": {"board": board},
         "channel_names": _validate_channel_names(data.get("channel_names"), gui),
         "waterfall": _validate_waterfall_settings(data.get("waterfall")),
+        "compensation": compensation,
         "views": views,
         "markers": _validate_markers(data.get("markers"), fft_size=fft_size, gui=gui),
     }

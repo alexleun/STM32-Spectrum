@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from .. import spectrum_project as project_io
 from ..protocol import SPECTRUM_FFT_SIZES
-from ..spectrum_math import peak_thd
+from ..spectrum_math import peak_thd, peak_thd_from_db
 from ..spectrum_traces import DB_FLOOR, marker_reading
 from .spectrum_window import (
     CH0_COLOR,
@@ -281,6 +281,7 @@ class SpectrumHFWindow(SpectrumWindow):
         display_grid.addWidget(self.full_span_btn, 4, 0, 1, 4)
         dock_layout.addWidget(display_group)
         dock_layout.addWidget(self._build_waterfall_settings_group())
+        dock_layout.addWidget(self._build_compensation_group())
 
         traces_group = QGroupBox("Traces")
         traces_grid = QGridLayout(traces_group)
@@ -547,6 +548,7 @@ class SpectrumHFWindow(SpectrumWindow):
             },
             "channel_names": dict(self._channel_names),
             "waterfall": self._collect_waterfall_settings(),
+            "compensation": self._collect_project_compensation(),
             "analyzer": {
                 "profile": profile["id"],
                 "mode": profile["mode"],
@@ -716,6 +718,7 @@ class SpectrumHFWindow(SpectrumWindow):
         self.cursor_label.setText("Cursor: --")
         self.legend_item.setVisible(display["legend"])
         self.control_dock.setVisible(views["controls_visible"])
+        self._apply_project_compensation(normalized["compensation"])
         self._apply_waterfall_settings(normalized["waterfall"])
         self._restore_markers(normalized["markers"])
         self._on_view_toggled()
@@ -779,7 +782,7 @@ class SpectrumHFWindow(SpectrumWindow):
         return x
 
     def _ch0_display(self, frame) -> np.ndarray:
-        y0 = np.asarray(frame.mag_ch0, dtype=np.float32) / 256.0 - 120.0
+        y0, _y1 = self._frame_db_arrays(frame)
         if self._amp_db == "dBc":
             peak0 = float(np.max(y0[1:])) if len(y0) > 1 else float(np.max(y0))
             y0 = y0 - peak0
@@ -818,7 +821,8 @@ class SpectrumHFWindow(SpectrumWindow):
         super()._push_waterfall(frame)
 
     def _update_peak(self, frame) -> None:
-        p0 = peak_thd(frame.mag_ch0, frame.sample_rate_hz, frame.fft_size)
+        db0, _db1 = self._frame_db_arrays(frame)
+        p0 = peak_thd_from_db(db0, frame.sample_rate_hz, frame.fft_size)
         self.peak_label.setText(
             f"Peak {self._channel_names['ch0']}: {format_frequency_hz(p0.freq_hz)}  "
             f"{p0.dbfs:+.2f} dBFS  THD {p0.thd_percent:.2f}%"
@@ -871,9 +875,10 @@ class SpectrumHFWindow(SpectrumWindow):
         if frame is None:
             self.cursor_label.setText("Cursor: --")
             return
+        db0_full, _db1 = self._frame_db_arrays(frame)
         bin_index = int(round(freq_hz * frame.fft_size / max(frame.sample_rate_hz, 1)))
         bin_index = max(0, min(frame.bins - 1, bin_index))
-        raw_db = frame.mag_ch0[bin_index] / 256.0 - 120.0
+        raw_db = float(db0_full[bin_index])
         freq = bin_index * frame.sample_rate_hz / frame.fft_size
         self.cursor_label.setText(
             f"Cursor: {format_frequency_hz(freq)}  "
@@ -884,7 +889,7 @@ class SpectrumHFWindow(SpectrumWindow):
             self.cursor_hline.setVisible(False)
             return
         if self._amp_db == "dBc":
-            arr = np.asarray(frame.mag_ch0, dtype=np.float32) / 256.0 - 120.0
+            arr = db0_full
             peak = float(np.max(arr[1:])) if len(arr) > 1 else float(np.max(arr))
             display_db = float(arr[bin_index] - peak)
         else:
@@ -979,6 +984,7 @@ class SpectrumHFWindow(SpectrumWindow):
             f"# window={frame.window}",
             f"# avg={frame.avg}",
             f"# frame_seq={frame.frame_seq}",
+            *self._compensation_metadata_lines(),
         ]
         records = self._marker_records(frame)
         from ..spectrum_traces import marker_delta
@@ -1003,11 +1009,17 @@ class SpectrumHFWindow(SpectrumWindow):
         lines.append("frequency_hz,ch0_dbfs,max_hold_dbfs,min_hold_dbfs,avg_dbfs")
         acc = self._trace_accumulators[0]
         has_traces = acc.frames > 0 and len(acc.max_hold) >= frame.bins
+        correction = self._correction_for_frame(frame)
+        db0_all, _db1 = self._frame_db_arrays(frame)
         bin_hz = float(frame.sample_rate_hz) / float(frame.fft_size)
         for k in range(frame.bins):
-            db0 = frame.mag_ch0[k] / 256.0 - 120.0
+            db0 = float(db0_all[k])
             if has_traces:
-                trace_fields = f",{acc.max_hold[k]:.4f},{acc.min_hold[k]:.4f},{acc.avg[k]:.4f}"
+                offset = float(correction[k]) if correction is not None and k < len(correction) else 0.0
+                trace_fields = (
+                    f",{acc.max_hold[k] + offset:.4f},"
+                    f"{acc.min_hold[k] + offset:.4f},{acc.avg[k] + offset:.4f}"
+                )
             else:
                 trace_fields = ",,,"
             lines.append(f"{k * bin_hz:.6f},{db0:.4f}{trace_fields}")

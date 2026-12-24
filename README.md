@@ -32,9 +32,10 @@ Setup & Display panel.*
 ## Current status
 
 **M0–M4 are complete and bench-verified** on the NUCLEO-F746ZG; the current
-public release ships **firmware 1.3.0** and **host 0.5.0** (adding GUI project
-save/load, reference captures/markers, channel renaming, quick toolbar
-actions and timestamped colourful waterfall logging on top of the opt-in HF
+public release ships **firmware 1.3.0** and **host 0.6.0** (adding Max hold
+frequency-response calibration and adjustable compensation, GUI project
+save/load, reference captures/markers, channel renaming, quick toolbar actions
+and timestamped colourful waterfall logging on top of the opt-in HF
 single-channel firmware variant/GUI):
 
 - Dual-channel ADC1+ADC2 simultaneous acquisition at **100 / 200 / 500 kSPS
@@ -183,6 +184,10 @@ accepts v8 magnitude-only frames).
     and Save/Load/Clear compressed waterfall logs
     (`*.spectrum-waterfall.json.gz`) with adaptive row decimation for long
     site-walk logging
+  - Save Max Hold response calibration (`*.spectrum-response.json`) and
+    adjustable frequency-response compensation (reference mode, strength,
+    offset, smoothing, boost/cut clamps) with live corrected
+    spectrum/readouts/markers/traces/CSV and raw-capture preservation
   - Export CSV (current frame + markers/traces metadata) and Save PNG screenshot
 - **High-Frequency single-channel GUI** (`stm32-spectrum hf` or
   `python -m stm32spectrum.gui.spectrum_hf_app`, packaged as
@@ -195,7 +200,9 @@ accepts v8 magnitude-only frames).
   display, views and Max/Min hold, project save/load
   (`*.spectrum-project.json`), CH0 reference capture save/load/clear overlays,
   configurable timestamped colourful CH0 waterfall with colour legend and
-  compressed waterfall log save/load, CSV/PNG export and the shared PID lock.
+  compressed waterfall log save/load, Max hold response-calibration save and
+  adjustable frequency-response compensation, CSV/PNG export and the shared PID
+  lock.
 - **Raw bench tools:** `tools/udp_receiver.py` and `tools/spectrum_check.py`.
   If the board is left in `FORMAT SPECTRUM`, both tools issue `STOP` +
   `FORMAT RAW` before capturing.
@@ -245,7 +252,7 @@ correlation, skew near 0 µs.
 
 Use a prebuilt package from
 [GitHub Releases](https://github.com/alexleun/STM32-Spectrum/releases) (extract
-`STM32-Spectrum-0.5.0-win64.zip`, run `STM32-Spectrum.exe`; `STM32-Spectrum-HF.exe`
+`STM32-Spectrum-0.6.0-win64.zip`, run `STM32-Spectrum.exe`; `STM32-Spectrum-HF.exe`
 and `stm32-spectrum-cli.exe` are included), or install from source. Install the
 Qt extra once:
 
@@ -288,7 +295,7 @@ python -m pytest host\tests -q
 ```
 
 The suite includes protocol v7/v8/v9, fixtures/reassembly/client, CLI, peak/THD
-math, PID lock, export/phase math and offscreen PySide6 GUI tests (107 tests
+math, PID lock, export/phase math and offscreen PySide6 GUI tests (114 tests
 currently passing).
 
 ## Hardware
@@ -350,7 +357,7 @@ compact|dashboard`, `reset`, and debug hooks (`debug fault`, `debug stall`,
 
 ## Verification highlights
 
-Bench results on NUCLEO-F746ZG, 2026-12-22/24 (firmware 1.3.0, host 0.5.0):
+Bench results on NUCLEO-F746ZG, 2026-12-22/24 (firmware 1.3.0, host 0.6.0):
 
 | Test | Result |
 |---|---|
@@ -365,8 +372,8 @@ Bench results on NUCLEO-F746ZG, 2026-12-22/24 (firmware 1.3.0, host 0.5.0):
 | ADC trial (archived) | 12-bit 2.4 MSPS/ADC @36 MHz; 2.7 MSPS rejected at 12-bit; 10-bit 2.6667 MSPS; single-channel FFT 3.6/5.4 MSPS near-clean; 7.2 MSPS CPU-limited |
 | Update rate | 12.11 fps (100 kSPS/4096), 14.31 fps (1 MSPS/4096), 12.23 fps (100 kSPS/2048) |
 | GUI markers/traces/export | Auto Hz/kHz/MHz readouts, marker select/delete, HF CH0 live toggle, max/min hold, linear-power average, CSV/PNG, tests |
-| Portable packaging | `STM32-Spectrum-0.5.0-win64.zip` includes `STM32-Spectrum.exe`, `STM32-Spectrum-HF.exe`, `stm32-spectrum-cli.exe`; HF exe smoke passed |
-| Host tests | **107 passed** |
+| Portable packaging | `STM32-Spectrum-0.6.0-win64.zip` includes `STM32-Spectrum.exe`, `STM32-Spectrum-HF.exe`, `stm32-spectrum-cli.exe`; HF exe smoke passed |
+| Host tests | **114 passed** |
 | OpenSpec | **10 specs pass strict validation** |
 
 Remaining measurement limitation: the NUCLEO analog inputs are unbuffered,
@@ -411,6 +418,7 @@ openspec/                 specs, active changes and archived history
 - [docs/AFE_M5.md](docs/AFE_M5.md) — M5 analog front-end requirements, breadboard topology/BOM and test plan (suspended)
 - [docs/adc_limit_trial/README.md](docs/adc_limit_trial/README.md) — ADC physical-limit trial plan/results (archived; HF follow-up implemented)
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — build/test hooks and host workflow
+- [docs/QUICK_COMMANDS.md](docs/QUICK_COMMANDS.md) — quick firmware flash/GUI/test command reference
 - [docs/SPECTRUM_PLAN.md](docs/SPECTRUM_PLAN.md) — architecture, limits and milestones
 - [docs/ROADMAP.md](docs/ROADMAP.md) — completed milestones and next backlog
 - [docs/PINOUT.md](docs/PINOUT.md) — NUCLEO-F746ZG pin usage

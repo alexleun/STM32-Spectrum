@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton
 
 from stm32spectrum import protocol as p
+from stm32spectrum import spectrum_compensation as compensation_io
 from stm32spectrum import spectrum_project as sp
 from stm32spectrum import spectrum_waterfall as wf
 from stm32spectrum.gui import spectrum_app
@@ -1210,6 +1211,338 @@ def test_hf_waterfall_single_channel_colors_and_save_load(
         with pytest.raises(sp.SpectrumFileError, match="expected"):
             win.load_waterfall_capture(prod_path)
         assert win._waterfall_history.count == 1
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_max_hold_and_compensation_production(
+    window: SpectrumWindow, qapp, tmp_path, monkeypatch
+) -> None:
+    from stm32spectrum.gui import spectrum_window as sw
+
+    empty_path = tmp_path / "empty.spectrum-response.json"
+    monkeypatch.setattr(
+        sw.QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(empty_path), "")
+    )
+    window._on_save_max_hold()
+    assert "Compensation error" in window.status_label.text()
+    assert "no max hold data" in window.status_label.text()
+
+    frame = make_frame(ch0_peak_db=-6.0, ch1_peak_db=-12.0)
+    window.ingest_frame(frame)
+    qapp.processEvents()
+    ch0_path = tmp_path / "ch0.spectrum-response.json"
+    calibration = window.save_max_hold_calibration(ch0_path)
+    assert calibration.source_gui == sp.GUI_PRODUCTION
+    assert calibration.channel == "ch0"
+    assert calibration.sample_rate_hz == 100000
+    assert calibration.fft_size == 4096
+    assert calibration.bins == 2049
+    assert calibration.max_hold_dbfs[205] == pytest.approx(-6.0, abs=0.02)
+    disk = compensation_io.load_response_file(ch0_path)
+    assert disk.label == "ch0"
+    assert disk.max_hold_dbfs[205] == pytest.approx(-6.0, abs=0.02)
+
+    window._select_combo_data(window.trace_channel_combo, 1)
+    qapp.processEvents()
+    ch1_path = tmp_path / "ch1.spectrum-response.json"
+    calibration_ch1 = window.save_max_hold_calibration(ch1_path)
+    assert calibration_ch1.channel == "ch1"
+    assert calibration_ch1.max_hold_dbfs[205] == pytest.approx(-12.0, abs=0.02)
+    window._select_combo_data(window.trace_channel_combo, 0)
+    qapp.processEvents()
+
+    response = [-40.0] * 2049
+    response[205] = -60.0
+    dip = compensation_io.response_from_max_hold(
+        response,
+        source_gui=sp.GUI_PRODUCTION,
+        channel="ch0",
+        sample_rate_hz=100000,
+        fft_size=4096,
+        window="hann",
+        avg=4,
+        label="dip",
+    )
+    dip_path = tmp_path / "dip.spectrum-response.json"
+    compensation_io.save_response_file(dip_path, dip)
+    window.load_response_calibration(dip_path)
+    qapp.processEvents()
+    assert window.comp_enable_check.isChecked() is True
+    assert "Active: dip" in window.comp_status_label.text()
+
+    _x, y0 = window.curve0.getData()
+    _x, y1 = window.curve1.getData()
+    assert float(y0[205]) == pytest.approx(14.0, abs=0.05)
+    assert float(y1[205]) == pytest.approx(8.0, abs=0.05)
+    assert "+14.00 dBFS" in window.peak_label.text()
+    window._update_cursor(205 * 100000 / 4096)
+    assert "+14.00 dBFS" in window.cursor_label.text()
+    assert "CH1 +8.00 dBFS" in window.cursor_label.text()
+
+    window._clear_markers()
+    window.add_marker_at_bin(205, 0)
+    qapp.processEvents()
+    assert float(window.marker_table.item(0, 3).text()) == pytest.approx(14.0, abs=0.05)
+    assert "+14.00dB" in window._marker_graphics[0][1].toPlainText()
+
+    window.max_check.setChecked(True)
+    qapp.processEvents()
+    _x, max_y = window.max_curve.getData()
+    assert float(max_y[205]) == pytest.approx(14.0, abs=0.05)
+
+    csv_text = window.build_export_csv(frame)
+    assert "# compensation_enabled=true" in csv_text
+    assert "# compensation_calibration=dip" in csv_text
+    rows = [line for line in csv_text.splitlines() if not line.startswith("#")]
+    fields = rows[206].split(",")
+    assert float(fields[1]) == pytest.approx(14.0, abs=0.05)
+    assert float(fields[2]) == pytest.approx(8.0, abs=0.05)
+    assert float(fields[6]) == pytest.approx(14.0, abs=0.05)
+
+    # Live calculation adjustment: strength.
+    window.comp_strength_spin.setValue(50.0)
+    qapp.processEvents()
+    _x, y0 = window.curve0.getData()
+    assert float(y0[205]) == pytest.approx(4.0, abs=0.05)
+    window.comp_strength_spin.setValue(100.0)
+    qapp.processEvents()
+
+    # Boost clamp.
+    window.comp_max_boost_spin.setValue(5.0)
+    qapp.processEvents()
+    _x, y0 = window.curve0.getData()
+    assert float(y0[205]) == pytest.approx(-1.0, abs=0.05)
+    window.comp_max_boost_spin.setValue(20.0)
+    qapp.processEvents()
+
+    # Offset shifts the reference level.
+    window.comp_offset_spin.setValue(-5.0)
+    qapp.processEvents()
+    _x, y0 = window.curve0.getData()
+    assert float(y0[205]) == pytest.approx(9.0, abs=0.05)
+    window.comp_offset_spin.setValue(0.0)
+    qapp.processEvents()
+
+    # Smoothing spreads the dip across neighboring response bins.
+    window.comp_smoothing_spin.setValue(3)
+    qapp.processEvents()
+    _x, y0 = window.curve0.getData()
+    assert float(y0[205]) == pytest.approx(0.667, abs=0.05)
+    window.comp_smoothing_spin.setValue(0)
+    qapp.processEvents()
+
+    # Fixed reference mode and context-enabled controls.
+    window._select_combo_data(window.comp_ref_mode_combo, "fixed")
+    window.comp_ref_db_spin.setValue(-50.0)
+    qapp.processEvents()
+    assert window.comp_ref_db_spin.isEnabled() is True
+    assert window.comp_ref_freq_spin.isEnabled() is False
+    frame2 = frame
+    correction = window._correction_for_frame(frame2)
+    assert correction is not None
+    assert float(correction[100]) == pytest.approx(-10.0, abs=0.01)
+    assert float(correction[205]) == pytest.approx(10.0, abs=0.01)
+
+    # Frequency reference outside calibration range reports a visible error.
+    window._select_combo_data(window.comp_ref_mode_combo, "frequency")
+    window.comp_ref_freq_spin.setValue(0.001)
+    qapp.processEvents()
+    assert window.comp_status_label.text().startswith("Error:")
+    assert "Compensation error" in window.status_label.text()
+    _x, y0 = window.curve0.getData()
+    assert float(y0[205]) == pytest.approx(-6.0, abs=0.05)
+
+    # Clear restores raw values and disables compensation.
+    window.clear_compensation()
+    qapp.processEvents()
+    assert window.comp_enable_check.isChecked() is False
+    assert window.comp_status_label.text() == "No calibration loaded"
+    _x, y0 = window.curve0.getData()
+    assert float(y0[205]) == pytest.approx(-6.0, abs=0.05)
+    _x, max_y = window.max_curve.getData()
+    assert float(max_y[205]) == pytest.approx(-6.0, abs=0.05)
+    assert float(window.marker_table.item(0, 3).text()) == pytest.approx(-6.0, abs=0.05)
+
+    # Wrong-GUI/corrupt files leave the existing calibration and raw data intact.
+    window.load_response_calibration(dip_path)
+    qapp.processEvents()
+    current_cal = window._compensation_calibration
+    hf_cal = compensation_io.response_from_max_hold(
+        [-40.0] * 513,
+        source_gui=sp.GUI_HF,
+        channel="ch0",
+        sample_rate_hz=5400000,
+        fft_size=1024,
+        window="hann",
+        avg=4,
+    )
+    hf_path = tmp_path / "hf.spectrum-response.json"
+    compensation_io.save_response_file(hf_path, hf_cal)
+    with pytest.raises(compensation_io.CompensationError, match="expected 'spectrum'"):
+        window.load_response_calibration(hf_path)
+    assert window._compensation_calibration is current_cal
+    bad = tmp_path / "bad.spectrum-response.json"
+    bad.write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(
+        sw.QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(bad), "")
+    )
+    window._on_load_compensation()
+    assert "Compensation error" in window.status_label.text()
+    assert window._compensation_calibration is current_cal
+
+    # Project save/load persists settings and the embedded calibration.
+    window._select_combo_data(window.comp_ref_mode_combo, "fixed")
+    window.comp_ref_db_spin.setValue(-42.0)
+    window.comp_strength_spin.setValue(75.0)
+    window.comp_offset_spin.setValue(1.5)
+    window.comp_smoothing_spin.setValue(3)
+    window.comp_max_boost_spin.setValue(12.0)
+    window.comp_max_cut_spin.setValue(8.0)
+    qapp.processEvents()
+    project_path = tmp_path / "comp-proj.spectrum-project.json"
+    window.save_project(project_path)
+    saved_data = sp.load_project_file(project_path)
+    assert saved_data["compensation"]["calibration"]["label"] == "dip"
+    assert saved_data["compensation"]["reference_mode"] == "fixed"
+    window.clear_compensation()
+    window.comp_ref_mode_combo.setCurrentIndex(
+        window.comp_ref_mode_combo.findData("max")
+    )
+    window.comp_strength_spin.setValue(100.0)
+    window.load_project(project_path)
+    qapp.processEvents()
+    assert window.comp_enable_check.isChecked() is True
+    assert window.comp_ref_mode_combo.currentData() == "fixed"
+    assert window.comp_ref_db_spin.value() == pytest.approx(-42.0)
+    assert window.comp_strength_spin.value() == pytest.approx(75.0)
+    assert window.comp_offset_spin.value() == pytest.approx(1.5)
+    assert window.comp_smoothing_spin.value() == 3
+    assert window.comp_max_boost_spin.value() == pytest.approx(12.0)
+    assert window.comp_max_cut_spin.value() == pytest.approx(8.0)
+    assert window._compensation_calibration is not None
+    assert window._compensation_calibration.label == "dip"
+    assert window._compensation_cache is not None
+
+
+def test_max_hold_and_compensation_hf(
+    qapp, fake_client: FakeSpectrumClient, tmp_path, monkeypatch
+) -> None:
+    from stm32spectrum.gui import spectrum_window as sw
+
+    win = SpectrumHFWindow(client=fake_client)
+    try:
+        win.ingest_frame(make_frame(rate=5400000, fft_size=4096, ch0_peak_db=-10.0))
+        qapp.processEvents()
+        path = tmp_path / "hf-maxhold.spectrum-response.json"
+        calibration = win.save_max_hold_calibration(path)
+        assert calibration.source_gui == sp.GUI_HF
+        assert calibration.channel == "ch0"
+        assert calibration.sample_rate_hz == 5400000
+        assert calibration.max_hold_dbfs[205] == pytest.approx(-10.0, abs=0.02)
+
+        response = [-50.0] * 2049
+        response[205] = -70.0
+        hf_cal = compensation_io.response_from_max_hold(
+            response,
+            source_gui=sp.GUI_HF,
+            channel="ch0",
+            sample_rate_hz=5400000,
+            fft_size=4096,
+            window="hann",
+            avg=4,
+            label="hf-dip",
+        )
+        # Keep a raw waterfall row and raw frame snapshot for comparison.
+        raw_waterfall_value = float(win._waterfall[-1, 205])
+        dip_path = tmp_path / "hf-dip.spectrum-response.json"
+        compensation_io.save_response_file(dip_path, hf_cal)
+        win.load_response_calibration(dip_path)
+        qapp.processEvents()
+        assert win.comp_enable_check.isChecked() is True
+        assert "Active: hf-dip" in win.comp_status_label.text()
+        _x, y0 = win.curve0.getData()
+        assert float(y0[205]) == pytest.approx(10.0, abs=0.05)
+        assert "+10.00 dBFS" in win.peak_label.text()
+        win._update_cursor(205 * 5400000 / 4096)
+        assert "+10.00 dBFS" in win.cursor_label.text()
+        win._clear_markers()
+        win.add_marker_at_bin(205, 0)
+        qapp.processEvents()
+        assert float(win.marker_table.item(0, 3).text()) == pytest.approx(10.0, abs=0.05)
+        win.max_check.setChecked(True)
+        qapp.processEvents()
+        _x, max_y = win.max_curve.getData()
+        assert float(max_y[205]) == pytest.approx(10.0, abs=0.05)
+        assert float(win._waterfall[-1, 205]) == pytest.approx(raw_waterfall_value)
+
+        csv_text = win.build_export_csv(win._last_frame)
+        assert "# compensation_enabled=true" in csv_text
+        assert "# compensation_calibration=hf-dip" in csv_text
+        rows = [line for line in csv_text.splitlines() if not line.startswith("#")]
+        fields = rows[206].split(",")
+        assert float(fields[1]) == pytest.approx(10.0, abs=0.05)
+        assert float(fields[2]) == pytest.approx(10.0, abs=0.05)
+
+        win.comp_strength_spin.setValue(50.0)
+        qapp.processEvents()
+        _x, y0 = win.curve0.getData()
+        assert float(y0[205]) == pytest.approx(0.0, abs=0.05)
+        win.comp_strength_spin.setValue(100.0)
+        qapp.processEvents()
+
+        # Out-of-range reference frequency disables correction visibly.
+        win._select_combo_data(win.comp_ref_mode_combo, "frequency")
+        win.comp_ref_freq_spin.setValue(0.001)
+        qapp.processEvents()
+        assert win.comp_status_label.text().startswith("Error:")
+        _x, y0 = win.curve0.getData()
+        assert float(y0[205]) == pytest.approx(-10.0, abs=0.05)
+
+        win.load_response_calibration(dip_path)
+        qapp.processEvents()
+        current_cal = win._compensation_calibration
+        prod_cal = compensation_io.response_from_max_hold(
+            response,
+            source_gui=sp.GUI_PRODUCTION,
+            channel="ch0",
+            sample_rate_hz=100000,
+            fft_size=4096,
+            window="hann",
+            avg=4,
+        )
+        prod_path = tmp_path / "prod.spectrum-response.json"
+        compensation_io.save_response_file(prod_path, prod_cal)
+        with pytest.raises(compensation_io.CompensationError, match="expected 'spectrum_hf'"):
+            win.load_response_calibration(prod_path)
+        assert win._compensation_calibration is current_cal
+        bad = tmp_path / "bad.spectrum-response.json"
+        bad.write_text("{broken", encoding="utf-8")
+        monkeypatch.setattr(
+            sw.QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(bad), "")
+        )
+        win._on_load_compensation()
+        assert "Compensation error" in win.status_label.text()
+        assert win._compensation_calibration is current_cal
+
+        win._select_combo_data(win.comp_ref_mode_combo, "max")
+        win.comp_offset_spin.setValue(2.0)
+        win.comp_max_boost_spin.setValue(15.0)
+        qapp.processEvents()
+        project_path = tmp_path / "hf-comp.spectrum-project.json"
+        win.save_project(project_path)
+        win.clear_compensation()
+        win.load_project(project_path)
+        qapp.processEvents()
+        assert win.comp_enable_check.isChecked() is True
+        assert win.comp_offset_spin.value() == pytest.approx(2.0)
+        assert win.comp_max_boost_spin.value() == pytest.approx(15.0)
+        assert win._compensation_calibration.label == "hf-dip"
+        win.clear_compensation()
+        qapp.processEvents()
+        _x, y0 = win.curve0.getData()
+        assert float(y0[205]) == pytest.approx(-10.0, abs=0.05)
     finally:
         win.close()
         qapp.processEvents()

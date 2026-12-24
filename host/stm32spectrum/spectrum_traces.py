@@ -107,6 +107,46 @@ def find_next_peak(
     return min(range(start, end + 1), key=lambda k: (-int(magnitudes[k]), k))
 
 
+def find_next_peak_db(
+    db_values: tuple[float, ...] | list[float],
+    exclude_bins: tuple[int, ...] | list[int] = (),
+    *,
+    ignore_dc: bool = True,
+    min_separation: int = 3,
+    start_bin: int = 0,
+    end_bin: int | None = None,
+) -> int:
+    """Find the next-highest distinct local peak over dB bin levels."""
+    bins = len(db_values)
+    if bins == 0:
+        return 0
+    start = max(0, int(start_bin))
+    end = (bins - 1) if end_bin is None else min(bins - 1, int(end_bin))
+    if ignore_dc and (bins > 1) and (start == 0):
+        start = 1
+    if start > end:
+        start = max(0, min(bins - 1, int(start_bin)))
+        end = max(start, min(bins - 1, end))
+    excluded = [int(b) for b in exclude_bins]
+
+    def blocked(k: int) -> bool:
+        return any(abs(k - e) <= min_separation for e in excluded)
+
+    candidates: list[int] = []
+    for k in range(start, end + 1):
+        value = float(db_values[k])
+        left = float(db_values[k - 1]) if k > 0 else -1e9
+        right = float(db_values[k + 1]) if k + 1 < bins else -1e9
+        if value > left and value >= right and not blocked(k):
+            candidates.append(k)
+    if candidates:
+        return min(candidates, key=lambda k: (-float(db_values[k]), k))
+    for k in sorted(range(start, end + 1), key=lambda i: (-float(db_values[i]), i)):
+        if not blocked(k):
+            return k
+    return min(range(start, end + 1), key=lambda k: (-float(db_values[k]), k))
+
+
 def marker_reading(
     magnitudes: tuple[int, ...] | list[int] | array,
     sample_rate_hz: int,
@@ -114,13 +154,23 @@ def marker_reading(
     bin_index: int,
 ) -> MarkerReading:
     """Calibrated marker reading with parabolic frequency/dB interpolation."""
-    bins = len(magnitudes)
+    db_values = [code_to_db(int(v)) for v in magnitudes]
+    return marker_reading_db(db_values, sample_rate_hz, fft_size, bin_index)
+
+
+def marker_reading_db(
+    db_values: tuple[float, ...] | list[float],
+    sample_rate_hz: int,
+    fft_size: int,
+    bin_index: int,
+) -> MarkerReading:
+    bins = len(db_values)
     if bins == 0 or sample_rate_hz <= 0 or fft_size <= 0:
         return MarkerReading(0, 0.0, DB_FLOOR, 0.0)
     index = max(0, min(bins - 1, int(bin_index)))
-    y1 = code_to_db(int(magnitudes[index]))
-    y0 = code_to_db(int(magnitudes[index - 1])) if index > 0 else y1
-    y2 = code_to_db(int(magnitudes[index + 1])) if index + 1 < bins else y1
+    y1 = max(DB_FLOOR, float(db_values[index]))
+    y0 = max(DB_FLOOR, float(db_values[index - 1])) if index > 0 else y1
+    y2 = max(DB_FLOOR, float(db_values[index + 1])) if index + 1 < bins else y1
     denom = y0 - 2.0 * y1 + y2
     delta = 0.5 * (y0 - y2) / denom if denom != 0.0 else 0.0
     if abs(delta) > 0.5:

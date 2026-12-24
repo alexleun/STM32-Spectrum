@@ -1,9 +1,23 @@
-# STM32-Spectrum — release notes (firmware 1.3.0, host 0.5.0)
+# STM32-Spectrum — release notes (firmware 1.3.0, host 0.6.0)
 
 Dual-channel simultaneous-sampling spectrum analyzer firmware for the
 **NUCLEO-F746ZG** (STM32F746ZGT6, Cortex-M7) with on-board FFT analysis,
 Ethernet/UDP raw and spectrum streams, a PA4 test-tone generator, and
 Windows 11 PySide6 production/HF desktop spectrum GUIs.
+
+## 0.6.0 — Max hold calibration and frequency-response compensation
+
+- Added **Save Max Hold...** to save raw live max-hold traces as versioned
+  `*.spectrum-response.json` calibration files (production CH0/CH1 or HF CH0).
+- Added **Frequency Compensation** panel and File actions: Load Calibration,
+  Clear, Enable, reference mode (Max response / Fixed level / At frequency),
+  strength, offset, smoothing bins and max boost/cut clamps.
+- Compensation applies to live spectrum curves, peak/cursor readouts, live
+  markers/deltas, hold/average trace display and CSV export with interpolation
+  to live bins, DC bypass and zero correction outside the calibrated range;
+  raw frames, reference captures and waterfall logs stay unmodified.
+- Compensation settings and optional embedded calibration persist in project
+  files.
 
 ## 0.5.0 — Project settings, reference captures, markers and waterfall
 
