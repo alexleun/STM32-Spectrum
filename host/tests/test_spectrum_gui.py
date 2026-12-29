@@ -1216,6 +1216,78 @@ def test_hf_waterfall_single_channel_colors_and_save_load(
         qapp.processEvents()
 
 
+def test_waterfall_axis_shows_elapsed_span_until_history_is_full(
+    window: SpectrumWindow, qapp
+) -> None:
+    window.waterfall_history_spin.setValue(3600)
+    qapp.processEvents()
+    _x_range, y_range = window.waterfall_plot.viewRange()
+    assert y_range[0] == pytest.approx(-3600.0)
+    assert y_range[1] == pytest.approx(0.0)
+
+    base = 1_700_200_000.0
+    window.ingest_frame(
+        replace(make_frame(frame_seq=1, ch0_peak_db=-6.0), received_at=base)
+    )
+    qapp.processEvents()
+    # A single row has no elapsed span yet: keep the full configured window.
+    _x_range, y_range = window.waterfall_plot.viewRange()
+    assert y_range[0] == pytest.approx(-3600.0)
+
+    window.ingest_frame(
+        replace(make_frame(frame_seq=2, ch0_peak_db=-8.0), received_at=base + 30.0)
+    )
+    qapp.processEvents()
+    # While the window is filling, the axis covers only the logged 30 s.
+    _x_range, y_range = window.waterfall_plot.viewRange()
+    assert y_range[0] == pytest.approx(-30.0)
+    assert y_range[1] == pytest.approx(0.0)
+    ticks = window.waterfall_time_axis.tickStrings([0.0, -30.0], 1.0, 30.0)
+    assert ticks[0] == time.strftime("%H:%M:%S", time.localtime(base + 30.0))
+    assert ticks[1] == time.strftime("%H:%M:%S", time.localtime(base))
+
+    # Extending the rows past the configured history restores the full window.
+    window.ingest_frame(
+        replace(
+            make_frame(frame_seq=3, ch0_peak_db=-10.0),
+            received_at=base + 3600.0,
+        )
+    )
+    qapp.processEvents()
+    _x_range, y_range = window.waterfall_plot.viewRange()
+    assert y_range[0] == pytest.approx(-3600.0)
+    assert y_range[1] == pytest.approx(0.0)
+
+
+def test_hf_waterfall_axis_shows_elapsed_span_until_history_is_full(
+    qapp, fake_client: FakeSpectrumClient
+) -> None:
+    win = SpectrumHFWindow(client=fake_client)
+    try:
+        win.waterfall_history_spin.setValue(3600)
+        qapp.processEvents()
+        base = 1_700_300_000.0
+        win.ingest_frame(
+            replace(
+                make_frame(frame_seq=1, rate=5400000, fft_size=1024, ch0_peak_db=-6.0),
+                received_at=base,
+            )
+        )
+        win.ingest_frame(
+            replace(
+                make_frame(frame_seq=2, rate=5400000, fft_size=1024, ch0_peak_db=-8.0),
+                received_at=base + 45.0,
+            )
+        )
+        qapp.processEvents()
+        _x_range, y_range = win.waterfall_plot.viewRange()
+        assert y_range[0] == pytest.approx(-45.0)
+        assert y_range[1] == pytest.approx(0.0)
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
 def test_max_hold_and_compensation_production(
     window: SpectrumWindow, qapp, tmp_path, monkeypatch
 ) -> None:
@@ -1562,6 +1634,179 @@ def test_spectrum_app_lock_refusal_is_visible(qapp, monkeypatch) -> None:
     )
     assert spectrum_app.run(board="127.0.0.1", smoke_seconds=0.01) == 1
     assert messages and "capture pid 123 is running" in messages[0]
+
+
+def test_production_app_config_loads_at_startup_and_board_override(
+    window: SpectrumWindow, qapp, tmp_path, monkeypatch
+) -> None:
+    window.board_edit.setText("192.168.1.77")
+    window._select_combo_data(window.rate_combo, 500000)
+    window._select_combo_data(window.fft_combo, 2048)
+    window._select_combo_data(window.window_combo, "flattop")
+    window.avg_spin.setValue(8)
+    window.fps_spin.setValue(10)
+    window.amp_combo.setCurrentText("dBc")
+    window.log_check.setChecked(True)
+    window.freq_start_spin.setValue(10.0)
+    window.freq_stop_spin.setValue(200.0)
+    project_path = tmp_path / "startup.spectrum-project.json"
+    window.save_project(project_path)
+
+    monkeypatch.setattr(spectrum_app.PidLock, "acquire", lambda self: None)
+    monkeypatch.setattr(spectrum_app.PidLock, "release", lambda self: None)
+    captured: dict = {}
+    original_show = SpectrumWindow.show
+
+    def capture_show(self) -> None:
+        captured["window"] = self
+        original_show(self)
+
+    monkeypatch.setattr(SpectrumWindow, "show", capture_show)
+    assert (
+        spectrum_app.run(
+            board=None,
+            config_path=project_path,
+            auto_connect=False,
+            smoke_seconds=0.01,
+        )
+        == 0
+    )
+    loaded = captured["window"]
+    try:
+        assert loaded.board_edit.text() == "192.168.1.77"
+        assert loaded.rate_combo.currentData() == 500000
+        assert loaded.fft_combo.currentData() == 2048
+        assert loaded.window_combo.currentData() == "flattop"
+        assert loaded.avg_spin.value() == 8
+        assert loaded.fps_spin.value() == 10
+        assert loaded.amp_combo.currentText() == "dBc"
+        assert loaded.log_check.isChecked() is True
+        assert loaded.freq_start_spin.value() == pytest.approx(10.0)
+        assert loaded.freq_stop_spin.value() == pytest.approx(200.0)
+    finally:
+        loaded.close()
+        qapp.processEvents()
+
+    # Explicit CLI --board overrides the board stored in the config file.
+    assert (
+        spectrum_app.run(
+            board="127.0.0.1",
+            config_path=project_path,
+            auto_connect=False,
+            smoke_seconds=0.01,
+        )
+        == 0
+    )
+    overridden = captured["window"]
+    try:
+        assert overridden.board_edit.text() == "127.0.0.1"
+        assert overridden.fft_combo.currentData() == 2048
+    finally:
+        overridden.close()
+        qapp.processEvents()
+
+
+def test_app_config_errors_are_visible(
+    qapp, tmp_path, monkeypatch, capsys
+) -> None:
+    from stm32spectrum.gui import spectrum_hf_app
+
+    messages: list[str] = []
+    monkeypatch.setattr(spectrum_app.PidLock, "acquire", lambda self: None)
+    monkeypatch.setattr(spectrum_app.PidLock, "release", lambda self: None)
+    monkeypatch.setattr(spectrum_hf_app.PidLock, "acquire", lambda self: None)
+    monkeypatch.setattr(spectrum_hf_app.PidLock, "release", lambda self: None)
+    monkeypatch.setattr(
+        spectrum_app.QMessageBox,
+        "critical",
+        lambda *args: messages.append(str(args[-1])),
+    )
+    monkeypatch.setattr(
+        spectrum_hf_app.QMessageBox,
+        "critical",
+        lambda *args: messages.append(str(args[-1])),
+    )
+
+    missing = tmp_path / "missing.spectrum-project.json"
+    assert (
+        spectrum_app.run(
+            board="127.0.0.1",
+            config_path=missing,
+            auto_connect=False,
+        )
+        == 1
+    )
+    assert messages and "Could not load config file" in messages[0]
+    assert "missing.spectrum-project.json" in messages[0]
+    assert "Config error:" in capsys.readouterr().err
+
+    bad = tmp_path / "bad.spectrum-project.json"
+    bad.write_text("{broken", encoding="utf-8")
+    messages.clear()
+    assert (
+        spectrum_hf_app.run(
+            board="127.0.0.1",
+            config_path=bad,
+            auto_connect=False,
+        )
+        == 1
+    )
+    assert messages and "Could not load config file" in messages[0]
+    assert "invalid project JSON" in messages[0]
+    assert "Config error:" in capsys.readouterr().err
+
+
+def test_hf_app_config_loads_at_startup(
+    qapp, fake_client: FakeSpectrumClient, tmp_path, monkeypatch
+) -> None:
+    from stm32spectrum.gui import spectrum_hf_app
+
+    source = SpectrumHFWindow(client=fake_client)
+    try:
+        source.board_edit.setText("192.168.1.61")
+        source.profile_combo.setCurrentIndex(3)  # exp72 / 7.2 MSPS
+        source._select_combo_data(source.fft_combo, 2048)
+        source._select_combo_data(source.window_combo, "blackmanharris")
+        source.avg_spin.setValue(2)
+        source.fps_spin.setValue(20)
+        source._select_combo_data(source.res_combo, 10)
+        project_path = tmp_path / "hf-startup.spectrum-project.json"
+        source.save_project(project_path)
+    finally:
+        source.close()
+        qapp.processEvents()
+
+    monkeypatch.setattr(spectrum_hf_app.PidLock, "acquire", lambda self: None)
+    monkeypatch.setattr(spectrum_hf_app.PidLock, "release", lambda self: None)
+    captured: dict = {}
+    original_show = SpectrumHFWindow.show
+
+    def capture_show(self) -> None:
+        captured["window"] = self
+        original_show(self)
+
+    monkeypatch.setattr(SpectrumHFWindow, "show", capture_show)
+    assert (
+        spectrum_hf_app.run(
+            board=None,
+            config_path=project_path,
+            auto_connect=False,
+            smoke_seconds=0.01,
+        )
+        == 0
+    )
+    loaded = captured["window"]
+    try:
+        assert loaded.board_edit.text() == "192.168.1.61"
+        assert loaded.profile_combo.currentIndex() == 3
+        assert loaded.fft_combo.currentData() == 2048
+        assert loaded.window_combo.currentData() == "blackmanharris"
+        assert loaded.avg_spin.value() == 2
+        assert loaded.fps_spin.value() == 20
+        assert loaded.res_combo.currentData() == 10
+    finally:
+        loaded.close()
+        qapp.processEvents()
 
 
 def test_production_project_save_load_round_trip_and_board_apply(

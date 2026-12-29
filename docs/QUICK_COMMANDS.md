@@ -70,6 +70,23 @@ stm32-spectrum spectrum --board 192.168.1.60 --data-port 5002
 # HF single-channel GUI
 python -m stm32spectrum.gui.spectrum_hf_app --board 192.168.1.61 --data-port 5002
 stm32-spectrum hf --board 192.168.1.61 --data-port 5002
+
+# Auto-load a saved project/config at startup (shortcut-friendly; use absolute paths)
+python -m stm32spectrum.gui.spectrum_app --config "C:\Spectrum\site.spectrum-project.json"
+stm32-spectrum spectrum --config "C:\Spectrum\site.spectrum-project.json"
+python -m stm32spectrum.gui.spectrum_hf_app --config "C:\Spectrum\hf.spectrum-project.json"
+stm32-spectrum hf --config "C:\Spectrum\hf.spectrum-project.json"
+```
+
+`--config PATH` (alias `--project PATH`) loads the saved project settings and
+compensation; an explicit `--board` overrides the project board. Missing or
+invalid config files show an error dialog and exit non-zero.
+
+Shortcut targets can pass the same flag, for example:
+
+```text
+"C:\Tools\STM32-Spectrum\STM32-Spectrum.exe" --config "C:\Spectrum\site.spectrum-project.json"
+"C:\Tools\STM32-Spectrum\STM32-Spectrum-HF.exe" --config "C:\Spectrum\hf.spectrum-project.json"
 ```
 
 Packaged executables:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -15,6 +16,7 @@ def run(
     board: str | None = None,
     control_port: int = 5000,
     data_port: int = 5001,
+    config_path: str | Path | None = None,
     smoke_seconds: float = 0.0,
     auto_connect: bool = True,
 ) -> int:
@@ -42,6 +44,21 @@ def run(
         data_port=data_port,
         auto_connect=auto_connect,
     )
+    if config_path:
+        try:
+            window.load_project(Path(config_path).expanduser())
+        except Exception as exc:
+            print(f"Config error: {exc}", file=sys.stderr)
+            QMessageBox.critical(
+                None,
+                "STM32-Spectrum",
+                f"Could not load config file:\n{config_path}\n\n{exc}",
+            )
+            window.close()
+            lock.release()
+            return 1
+        if board:
+            window.board_edit.setText(board)
     window.show()
     if smoke_seconds > 0:
         QTimer.singleShot(int(smoke_seconds * 1000), window.close)
@@ -53,9 +70,17 @@ def run(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="STM32-Spectrum desktop GUI")
-    parser.add_argument("--board", default="192.168.1.60")
+    parser.add_argument("--board", default=None)
     parser.add_argument("--port", type=int, default=5000, help="UDP control port")
     parser.add_argument("--data-port", type=int, default=5001, help="local UDP data port")
+    parser.add_argument(
+        "--config",
+        "--project",
+        dest="config",
+        default=None,
+        metavar="PATH",
+        help="load a saved project/config file (*.spectrum-project.json) at startup",
+    )
     parser.add_argument("--smoke", type=float, default=0.0, help=argparse.SUPPRESS)
     parser.add_argument("--no-connect", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -63,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         board=args.board,
         control_port=args.port,
         data_port=args.data_port,
+        config_path=args.config,
         smoke_seconds=args.smoke,
         auto_connect=not args.no_connect,
     )

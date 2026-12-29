@@ -7,6 +7,22 @@ listed alongside each release.
 
 ## [Unreleased]
 
+### Added
+
+- Both GUIs and the `stm32-spectrum spectrum|hf` launchers accept `--config PATH`
+  (alias `--project PATH`) to auto-load a saved `*.spectrum-project.json` at
+  startup, including connection, analyzer, display, trace, marker and
+  compensation settings; an explicit `--board` overrides the project board and
+  invalid/missing config files show an error dialog and exit non-zero.
+
+### Fixed
+
+- Waterfall history axis in both GUIs now shows only the actually logged
+  elapsed span while a long history window (e.g. 3600 s) is still filling,
+  instead of displaying the full configured window and stretching the first
+  rows across it; the axis reaches the configured duration once the window
+  is full.
+
 ### Changed
 
 - Nothing yet.

@@ -175,13 +175,15 @@ accepts v8 magnitude-only frames).
     two-way synchronized with the panel controls
   - Save/Load Project (`*.spectrum-project.json`) restoring connection,
     channel names, analyzer, display/range, trace, view and marker settings and
-    re-applying analyzer settings to a connected board
+    re-applying analyzer settings to a connected board; also load a project
+    automatically at startup with `--config PATH` (alias `--project PATH`)
   - Save/Load Reference Capture (`*.spectrum-ref.json`) to overlay captured
     CH0/CH1 spectrum traces as dashed reference curves with a Reference toggle
     and Clear Reference; captures keep metadata, magnitudes and optional phase
-  - Waterfall history duration 1–86400 s, absolute/relative timestamp axis,
-    colour maps or **Grayscale** selection plus toggleable dBFS colour legend,
-    and Save/Load/Clear compressed waterfall logs
+  - Waterfall history duration 1–86400 s, absolute/relative timestamp axis that
+    covers only the actually logged span until a long window fills, colour maps
+    or **Grayscale** selection plus toggleable dBFS colour legend, and
+    Save/Load/Clear compressed waterfall logs
     (`*.spectrum-waterfall.json.gz`) with adaptive row decimation for long
     site-walk logging
   - Save Max Hold response calibration (`*.spectrum-response.json`) and
@@ -197,8 +199,8 @@ accepts v8 magnitude-only frames).
   `CH0 live` toggle (hide live trace to show only Max/Min/Average traces),
   custom CH0/reference channel names, marker-channel selector for live CH0 vs
   reference comparisons, quick-access toolbar buttons for Peak marker, CH0/Ref
-  display, views and Max/Min hold, project save/load
-  (`*.spectrum-project.json`), CH0 reference capture save/load/clear overlays,
+  display, views and Max/Min hold, project save/load (`*.spectrum-project.json`)
+  with startup `--config PATH`, CH0 reference capture save/load/clear overlays,
   configurable timestamped colourful CH0 waterfall with colour legend and
   compressed waterfall log save/load, Max hold response-calibration save and
   adjustable frequency-response compensation, CSV/PNG export and the shared PID
@@ -272,7 +274,18 @@ python -m stm32spectrum.gui.spectrum_app --board 192.168.1.60 --data-port 5002
 # Single-channel High-Frequency GUI (HF firmware variant; trial board .61)
 python -m stm32spectrum.gui.spectrum_hf_app --board 192.168.1.61 --data-port 5002
 # or: stm32-spectrum hf --board 192.168.1.61 --data-port 5002
+
+# Auto-load a saved project/config at startup (shortcut-friendly; use absolute paths)
+python -m stm32spectrum.gui.spectrum_app --config "C:\Spectrum\site.spectrum-project.json"
+stm32-spectrum spectrum --config "C:\Spectrum\site.spectrum-project.json"
+python -m stm32spectrum.gui.spectrum_hf_app --config "C:\Spectrum\hf.spectrum-project.json"
+stm32-spectrum hf --config "C:\Spectrum\hf.spectrum-project.json"
 ```
+
+`--config PATH` (alias `--project PATH`) loads all saved connection, analyzer,
+display, trace, marker and compensation settings before connecting. An explicit
+`--board` overrides the project board; a missing or invalid config shows an
+error and exits non-zero.
 
 Build/flash the opt-in HF firmware variant (defaults to 5.4 MSPS
 triple-interleaved / 2.7 MHz Nyquist, FFT 1024 spectrum):
@@ -295,7 +308,7 @@ python -m pytest host\tests -q
 ```
 
 The suite includes protocol v7/v8/v9, fixtures/reassembly/client, CLI, peak/THD
-math, PID lock, export/phase math and offscreen PySide6 GUI tests (114 tests
+math, PID lock, export/phase math and offscreen PySide6 GUI tests (119 tests
 currently passing).
 
 ## Hardware
@@ -373,7 +386,7 @@ Bench results on NUCLEO-F746ZG, 2026-12-22/24 (firmware 1.3.0, host 0.6.0):
 | Update rate | 12.11 fps (100 kSPS/4096), 14.31 fps (1 MSPS/4096), 12.23 fps (100 kSPS/2048) |
 | GUI markers/traces/export | Auto Hz/kHz/MHz readouts, marker select/delete, HF CH0 live toggle, max/min hold, linear-power average, CSV/PNG, tests |
 | Portable packaging | `STM32-Spectrum-0.6.0-win64.zip` includes `STM32-Spectrum.exe`, `STM32-Spectrum-HF.exe`, `stm32-spectrum-cli.exe`; HF exe smoke passed |
-| Host tests | **114 passed** |
+| Host tests | **119 passed** |
 | OpenSpec | **10 specs pass strict validation** |
 
 Remaining measurement limitation: the NUCLEO analog inputs are unbuffered,
@@ -442,7 +455,9 @@ openspec/                 specs, active changes and archived history
 
 ```powershell
 stm32-spectrum spectrum --board 192.168.1.60 --data-port 5002
+stm32-spectrum spectrum --config C:\Spectrum\site.spectrum-project.json
 stm32-spectrum hf --board 192.168.1.61 --data-port 5002
+stm32-spectrum hf --config C:\Spectrum\hf.spectrum-project.json
 stm32-spectrum info --board 192.168.1.60
 stm32-spectrum status --board 192.168.1.60
 stm32-spectrum config --fft 2048 --window blackmanharris --avg 8 --fps 10

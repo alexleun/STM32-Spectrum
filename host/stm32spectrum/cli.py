@@ -151,15 +151,17 @@ def cmd_spectrum(args: argparse.Namespace) -> int:
 
         candidate = Path(sys.executable).with_name("STM32-Spectrum.exe")
         if candidate.exists():
-            command = [
-                str(candidate),
-                "--board",
-                args.board,
+            command = [str(candidate)]
+            if args.board:
+                command += ["--board", args.board]
+            command += [
                 "--port",
                 str(args.port),
                 "--data-port",
                 str(args.data_port),
             ]
+            if args.config:
+                command += ["--config", str(Path(args.config).expanduser())]
             if args.no_connect:
                 command.append("--no-connect")
             if args.smoke > 0:
@@ -180,6 +182,7 @@ def cmd_spectrum(args: argparse.Namespace) -> int:
             board=args.board,
             control_port=args.port,
             data_port=args.data_port,
+            config_path=args.config,
             smoke_seconds=args.smoke,
             auto_connect=not args.no_connect,
         )
@@ -194,15 +197,17 @@ def cmd_spectrum_hf(args: argparse.Namespace) -> int:
 
         candidate = Path(sys.executable).with_name("STM32-Spectrum-HF.exe")
         if candidate.exists():
-            command = [
-                str(candidate),
-                "--board",
-                args.board,
+            command = [str(candidate)]
+            if args.board:
+                command += ["--board", args.board]
+            command += [
                 "--port",
                 str(args.port),
                 "--data-port",
                 str(args.data_port),
             ]
+            if args.config:
+                command += ["--config", str(Path(args.config).expanduser())]
             if args.no_connect:
                 command.append("--no-connect")
             if args.smoke > 0:
@@ -223,6 +228,7 @@ def cmd_spectrum_hf(args: argparse.Namespace) -> int:
             board=args.board,
             control_port=args.port,
             data_port=args.data_port,
+            config_path=args.config,
             smoke_seconds=args.smoke,
             auto_connect=not args.no_connect,
         )
@@ -275,6 +281,15 @@ def build_parser() -> argparse.ArgumentParser:
         "spectrum", help="open the on-board FFT spectrum desktop window"
     )
     _add_common(gui)
+    gui.set_defaults(board=None)
+    gui.add_argument(
+        "--config",
+        "--project",
+        dest="config",
+        default=None,
+        metavar="PATH",
+        help="load a saved project/config file (*.spectrum-project.json) at startup",
+    )
     gui.add_argument(
         "--no-connect", action="store_true", help="open the window without connecting"
     )
@@ -285,6 +300,15 @@ def build_parser() -> argparse.ArgumentParser:
         "hf", help="open the single-channel high-frequency (max SPS) desktop window"
     )
     _add_common(hf)
+    hf.set_defaults(board=None)
+    hf.add_argument(
+        "--config",
+        "--project",
+        dest="config",
+        default=None,
+        metavar="PATH",
+        help="load a saved project/config file (*.spectrum-project.json) at startup",
+    )
     hf.add_argument(
         "--no-connect", action="store_true", help="open the window without connecting"
     )

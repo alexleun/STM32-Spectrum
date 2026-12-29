@@ -756,7 +756,9 @@ class SpectrumWindow(QMainWindow):
         )
         self.waterfall_history_spin.setSuffix(" s")
         self.waterfall_history_spin.setToolTip(
-            "Waterfall history duration; long durations automatically decimate rows to keep updates bounded"
+            "Waterfall history duration; long durations automatically decimate "
+            "rows to keep updates bounded. The history axis starts at the "
+            "actually logged span until the window is full"
         )
         self.waterfall_history_spin.valueChanged.connect(
             self._on_waterfall_history_changed
@@ -874,8 +876,17 @@ class SpectrumWindow(QMainWindow):
             max_freq = float(self._waterfall_sample_rate_hz) / 2.0
         else:
             max_freq = float(self._nyquist_khz()) * 1000.0
-        self.waterfall_img.setRect(QRectF(0.0, -history_seconds, max_freq, history_seconds))
-        self.waterfall_plot.setYRange(-history_seconds, 0.0, padding=0)
+        # Keep the history axis truthful while a long window is still filling:
+        # show only the elapsed span that actually has rows instead of
+        # stretching the first minutes across the full configured history.
+        view_seconds = history_seconds
+        timestamps = self._waterfall_history.timestamps()
+        if len(timestamps) >= 2:
+            elapsed = timestamps[-1] - timestamps[0]
+            if 0.0 < elapsed < history_seconds:
+                view_seconds = elapsed
+        self.waterfall_img.setRect(QRectF(0.0, -view_seconds, max_freq, view_seconds))
+        self.waterfall_plot.setYRange(-view_seconds, 0.0, padding=0)
         fmin, fmax = self._frequency_range_hz()
         self.waterfall_plot.setXRange(fmin, fmax, padding=0)
         latest = self._waterfall_history.latest_timestamp or time.time()

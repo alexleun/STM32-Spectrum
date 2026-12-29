@@ -12,6 +12,9 @@ python -m pytest host\tests -q
 # Desktop GUI (takes the data-port PID lock)
 stm32-spectrum spectrum --board 192.168.1.60 --data-port 5002
 # or: python -m stm32spectrum.gui.spectrum_app --board 192.168.1.60 --data-port 5002
+# Auto-load a saved project/config at startup (production or HF): --config PATH
+stm32-spectrum spectrum --config "C:\Spectrum\site.spectrum-project.json"
+stm32-spectrum hf --config "C:\Spectrum\hf.spectrum-project.json"
 ```
 
 ## Package layout

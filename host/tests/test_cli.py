@@ -148,6 +148,92 @@ def test_spectrum_command_parses() -> None:
     assert args.board == "127.0.0.1"
     assert args.data_port == 5002
     assert args.no_connect is True
+    assert args.config is None
+
+
+def test_spectrum_config_dispatches(monkeypatch) -> None:
+    called: dict = {}
+
+    def fake_runner(**kwargs):
+        called.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(cli, "_load_spectrum_gui", lambda: fake_runner)
+    assert (
+        cli.main(
+            [
+                "spectrum",
+                "--config",
+                "site.spectrum-project.json",
+                "--data-port",
+                "5002",
+                "--no-connect",
+            ]
+        )
+        == 0
+    )
+    assert called["board"] is None
+    assert called["config_path"] == "site.spectrum-project.json"
+    assert called["data_port"] == 5002
+    assert called["auto_connect"] is False
+
+    args = cli.build_parser().parse_args(
+        ["spectrum", "--project", "other.spectrum-project.json"]
+    )
+    assert args.config == "other.spectrum-project.json"
+    assert args.board is None
+
+
+def test_frozen_cli_forwards_config(tmp_path, monkeypatch) -> None:
+    import sys
+
+    exe = tmp_path / "stm32-spectrum-cli.exe"
+    exe.write_text("", encoding="utf-8")
+    (tmp_path / "STM32-Spectrum.exe").write_text("", encoding="utf-8")
+    (tmp_path / "STM32-Spectrum-HF.exe").write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    calls: list[list[str]] = []
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda command: calls.append(command))
+    assert (
+        cli.main(
+            [
+                "spectrum",
+                "--board",
+                "192.168.1.61",
+                "--data-port",
+                "5002",
+                "--config",
+                "site.spectrum-project.json",
+            ]
+        )
+        == 0
+    )
+    assert calls[-1] == [
+        str(tmp_path / "STM32-Spectrum.exe"),
+        "--board",
+        "192.168.1.61",
+        "--port",
+        "5000",
+        "--data-port",
+        "5002",
+        "--config",
+        "site.spectrum-project.json",
+    ]
+    assert (
+        cli.main(["hf", "--config", "hf.spectrum-project.json", "--no-connect"])
+        == 0
+    )
+    assert calls[-1] == [
+        str(tmp_path / "STM32-Spectrum-HF.exe"),
+        "--port",
+        "5000",
+        "--data-port",
+        "5001",
+        "--config",
+        "hf.spectrum-project.json",
+        "--no-connect",
+    ]
 
 
 def test_hf_command_parses_and_dispatches(monkeypatch) -> None:
